@@ -32,6 +32,28 @@ Minimaps by [setpos.gg](https://setpos.gg), [CC BY 4.0](https://creativecommons.
 
 Calibration uses a 1024 px square with positive X to the right and positive world Y up. This grant covers the setpos.gg illustrations. Valve radar textures and local radar caches are intentionally excluded from release packages.
 
+## V3.1.1 map compatibility
+
+The setpos.gg source snapshot above was committed on 2026-11-21 UTC. V3.1.1 includes six additional, unmodified dark 1024 px PNGs under the same grant:
+
+| Asset | Upstream directory | SHA-256 |
+| --- | --- | --- |
+| inferno-1024.png | maps/inferno | 04e1abc05d054c3d2df055676c5dd94412d27d971d90e49cfdf9e267dae4e391 |
+| ancient-1024.png | maps/ancient | c411b136581bce466010def09e7518634bbb30ca98e812af9123f597097db16d |
+| anubis-1024.png | maps/anubis | 43acca235021f7997d17381752363909d1eab02fc3512a19cbb3e3620aa32570 |
+| nuke-1024.png (upper) | maps/nuke | 2b966cb2312b798cf1dac429da62a56977177530e069ee5a728ec2b376588331 |
+| cache-1024.png | maps/cache | ead1f3a6b707c06d921d48f1bccac73ffc94bb35692902e47b8668176003175c |
+| cobblestone-1024.png | maps/cobblestone | 06eb4eaf0a2350cfd11be5fee1cf6809cb6a79d75998105c297dc4b5243eb197 |
+
+World-to-image calibration was cross-checked against [AWPy-data 2000951](https://github.com/pnxenopoulos/awpy-data/releases/tag/2000951) and the [2026-11-23 CS2 overview definitions](https://cs2opendev.github.io/CS2OpenDev-Docs/maps/). Cobblestone uses engine key `de_cbble` with matching setpos.gg and November overview parameters. Coordinates matching does not establish that every obstacle is unchanged across game patches. See the pinned source and [Valve patch history](https://www.counter-strike.net/news/CS2?l=english).
+
+Nuke lower, Overpass, Train and Vertigo use a calibrated grid because the reviewed drawing set lacks those images. No texture is sampled or traced to construct the grid. Floor assignment uses observed Z and the AWPy-data bounds. Missing Z is omitted from floor-specific plots. Legacy 3D remains an illustrative, non-floor-filtered view. Cobblestone has no dedicated architectural 3D model.
+
+
+### Verification
+
+Real local demos passed offline heatmap, replay and 3D smoke checks: Ancient (17 rounds), Cache (14), Dust II (15), Inferno (15), Mirage (18) and Nuke (24). The Nuke sample contained 10,198 upper-layer and 2,180 lower-layer player-position observations. Nuke lower was tested on the coordinate grid. Anubis, Cobblestone, Overpass, Train and Vertigo have no matching local real-demo acceptance result. No map geometry or assumed Z is fabricated to fill missing data.
+
 ## 上游许可原文
 
 ### demoparser

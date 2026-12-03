@@ -5,7 +5,7 @@ import gzip
 import json
 from pathlib import Path
 
-from report_evidence import local_radar, round_facts
+from report_evidence import LEVELS, local_radar, round_facts
 from map_zones import PLACE_ZH
 from coach import build_coach_findings
 from map_zones import get_radar_config
@@ -117,7 +117,7 @@ def match_payload(parsed):
     for r in parsed["rounds"]:
         events = []
 
-        def event(kind, row, text, pos=None, pid=None):
+        def event(kind, row, text, pos=None, pid=None, z=None):
             events.append(
                 dict(
                     kind=kind,
@@ -126,6 +126,7 @@ def match_payload(parsed):
                     text=text or "",
                     xy=pos,
                     pid=pid,
+                    z=z if z is not None else row.get("z"),
                 )
             )
 
@@ -165,6 +166,7 @@ def match_payload(parsed):
                 f"{row['attacker']} → {row['victim']} · {row['weapon']}",
                 row.get("attacker_event_xy"),
                 row["attacker_id"],
+                row.get("attacker_event_z"),
             )
             event(
                 "death",
@@ -172,6 +174,7 @@ def match_payload(parsed):
                 row["victim"],
                 row.get("victim_event_xy"),
                 row["victim_id"],
+                row.get("victim_event_z"),
             )
         trades = set()
         for i, k in enumerate(r["kills"]):
@@ -215,6 +218,7 @@ def match_payload(parsed):
                 f"{row['attacker']} → {row['victim']} · {row['damage']}",
                 row.get("attacker_xy"),
                 row["attacker_id"],
+                row.get("attacker_z"),
             )
         for row in r["blinds"]:
             event(
@@ -330,6 +334,7 @@ def match_payload(parsed):
         coach=coach,
         radar=radar_file_to_data_uri(radar),
         licensed_radar=is_licensed_radar(radar),
+        levels=LEVELS.get(map_name),
         cfg=get_radar_config(map_name),
     )
 

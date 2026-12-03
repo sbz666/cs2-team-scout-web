@@ -616,6 +616,7 @@ def summaries(raw: dict) -> dict:
             'weapon': key(col(e, 'weapon')) or None,
             'hitgroup': key(col(e, 'hitgroup')) or None,
             'attacker_xy': loc({'x': e.get('attacker_X'), 'y': e.get('attacker_Y')}),
+            'attacker_z': _float_or_none(e.get('attacker_Z')),
         })
 
     blinds_by_r = defaultdict(list)
@@ -712,7 +713,7 @@ def summaries(raw: dict) -> dict:
             if number is not None:
                 objective_by_round[number].append({
                     'type': kind, 'tick': t, 'player': key(col(event,'user_name','player_name')),
-                    'detail': key(col(event,'reason','weapon')), 'xy': loc(event), 'pid': ident(event),
+                    'detail': key(col(event,'reason','weapon')), 'xy': loc(event), 'z': loc_z(event), 'pid': ident(event),
                     'elapsed_s': (t-win_by_rnum[number]['freeze_tick']) / raw.get('ticks_per_sec', TICKS_PER_SEC),
                 })
     rounds = []
@@ -806,6 +807,8 @@ def summaries(raw: dict) -> dict:
                 'victim_zone': classify_place(map_name, vic_place),
                 'weapon': key(col(e, 'weapon')) or None,
                 'headshot': bool(col(e, 'headshot')),
+                'attacker_event_z': _float_or_none(e.get('attacker_Z')),
+                'victim_event_z': _float_or_none(e.get('user_Z')),
                 'attacker_event_xy': loc({'x': e.get('attacker_X'), 'y': e.get('attacker_Y')}),
                 'victim_event_xy': loc({'x': e.get('user_X'), 'y': e.get('user_Y')}),
                 'attacker_xy': loc(att_snap) if att_snap else None,

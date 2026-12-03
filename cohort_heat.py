@@ -3,7 +3,7 @@
 from collections import Counter
 from pathlib import Path
 from math import log
-from report_evidence import local_radar
+from report_evidence import LEVELS, local_radar, radar_floor
 from PIL import Image, ImageDraw
 from map_zones import get_radar_config
 from visual_report import is_licensed_radar, world_to_radar_uv
@@ -32,7 +32,7 @@ def cohort(demos, profile):
             yield demo, matches[0][1]
 
 
-def aggregate_heat(matches, side, player, economy="", outcome=""):
+def aggregate_heat(matches, side, player, economy="", outcome="", floor=None):
     cells, areas = Counter(), Counter()
     coverage = {}
     for demo, tid in matches:
@@ -59,6 +59,8 @@ def aggregate_heat(matches, side, player, economy="", outcome=""):
                 live = {p[0] for p in after if p[1] == s}
                 for p in before:
                     if p[1] != s or p[0] not in live or (player and p[0] != player):
+                        continue
+                    if floor and radar_floor(demo['map_name'], p[4]) != floor:
                         continue
                     seconds += 1
                     areas[p[5] or "?"] += 1
@@ -104,17 +106,31 @@ def render_cohort(st, demos, profile, lang):
     result = e.selectbox(
         t("胜负", "Result"), ["", "W", "L"], format_func=lambda v: {"W":t("胜","Win"),"L":t("负","Loss")}.get(v,t("全部","All"))
     )
-    cells, areas, coverage = aggregate_heat(matches, side, pid, buy, result)
+    map_name = profile.get("map_key", profile["map_name"])
+    floor = None
+    if map_name in LEVELS:
+        floor = st.selectbox(t("楼层", "Level"), ["upper", "lower"],
+                             format_func=lambda value: t("上层", "Upper") if value == "upper" else t("下层", "Lower"))
+    cells, areas, coverage = aggregate_heat(matches, side, pid, buy, result, floor)
     total = sum(areas.values())
     st.write(
         t("有效活动量", "Observed activity")
         + f" · {total} " + t("玩家秒","player-seconds") + f" · {len(coverage)} "
         + t("个回合", "rounds")
     )
-    radar = local_radar(profile.get("map_key", profile["map_name"]))
-    if radar and cells:
-        with Image.open(radar) as src:
-            image = src.convert("RGBA").resize((1024, 1024))
+    radar = local_radar(map_name) if floor != 'lower' else None
+    if cells:
+        image = Image.new("RGBA", (1024, 1024), "#151a20")
+        if radar:
+            with Image.open(radar) as src:
+                image.alpha_composite(src.convert("RGBA").resize(image.size))
+        else:
+            grid = ImageDraw.Draw(image)
+            for xy in range(64, 1024, 64):
+                grid.line((xy, 0, xy, 1024), fill="#283440")
+                grid.line((0, xy, 1024, xy), fill="#283440")
+            st.caption(t("实测坐标网格。此地图或楼层暂无已核实底图。",
+                         "Measured coordinate grid. No verified artwork for this map or level."))
         overlay = Image.new("RGBA", image.size)
         draw = ImageDraw.Draw(overlay)
         palette = [
@@ -139,8 +155,8 @@ def render_cohort(st, demos, profile, lang):
                 "Low to high: blue, green, yellow, orange, red. Adjacent live samples contribute one second to the starting cell.",
             )
         )
-    elif not radar:
-        st.caption(t("此地图缺少已匹配的底图。", "No matched radar for this map."))
+    else:
+        st.caption(t("此筛选下没有可绘制的坐标样本。", "No plottable positions for this selection."))
     if total:
         with st.expander(t("区域时长明细", "Area time details")):
             st.dataframe(

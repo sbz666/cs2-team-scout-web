@@ -4,7 +4,7 @@ from collections import Counter, defaultdict
 from math import hypot
 from pathlib import Path
 from map_zones import classify_place
-from visual_report import get_cached_radar_path, licensed_radar_path
+from visual_report import RADAR_LEVELS, get_cached_radar_path, licensed_radar_path
 
 ROOT = Path(__file__).resolve().parent
 
@@ -28,7 +28,7 @@ def local_radar(map_name):
 
 
 # Vertical overview sections in AWPy-data release 2000951 (world Z).
-LEVELS = {"de_nuke": (-10000, -495, 10000), "de_vertigo": (-10000, 11700, 20000)}
+LEVELS = RADAR_LEVELS
 
 
 def radar_floor(map_name, z):

@@ -106,7 +106,17 @@ def get_25d_quads(size: int) -> tuple[list[tuple[float, float]], list[tuple[floa
 
 
 LICENSED_RADAR_DIR = Path(__file__).resolve().parent / 'licensed_maps'
-LICENSED_RADAR_FILES = {'de_dust2': 'dust2-1024.png', 'de_mirage': 'mirage-1024.png'}
+LICENSED_RADAR_FILES = {
+    'de_' + name: name + '-1024.png'
+    for name in ('dust2', 'mirage', 'inferno', 'ancient', 'anubis', 'nuke', 'cache')
+}
+LICENSED_RADAR_FILES['de_cbble'] = 'cobblestone-1024.png'
+# (minimum, lower/upper boundary, maximum), AWPy-data release 2000951.
+RADAR_LEVELS = {
+    'de_nuke': (-10000, -495, 10000),
+    'de_vertigo': (-10000, 11700, 20000),
+    'de_train': (-5000, -50, 20000),
+}
 LICENSED_RADAR_CREDIT = 'Minimaps by <a href="https://setpos.gg">setpos.gg</a> · <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>'
 
 
@@ -2034,6 +2044,10 @@ def generate_html_report(parsed: dict, output_html: str | Path, progress=lambda 
     if radar_path is None:
         map_name = parsed.get('map_name', '')
         radar_path = licensed_radar_path(map_name) or get_cached_radar_path(map_name, cache_dir)
+    # The legacy overview is not floor-aware. Its 3D model remains usable
+    # with position Z; keep upper-only art in the floor-aware report.
+    if parsed.get('map_name') in RADAR_LEVELS and is_licensed_radar(radar_path):
+        radar_path = None
     radar_uri = radar_file_to_data_uri(radar_path)
     payload = build_payload(parsed, radar_uri)
 

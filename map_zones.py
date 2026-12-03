@@ -212,6 +212,7 @@ RADAR_CONFIG: dict[str, dict] = {
     'de_overpass': {'pos_x': -4831.0, 'pos_y': 1781.0, 'scale': 5.2,      'file': 'de_overpass_radar_psd.png', 'zh': '死亡游乐园 Overpass'},
     'de_vertigo':  {'pos_x': -3168.0, 'pos_y': 1762.0, 'scale': 4.0,      'file': 'de_vertigo_radar_psd.png',  'zh': '陨命大厦 Vertigo'},
     'de_train':    {'pos_x': -2308.0, 'pos_y': 2078.0, 'scale': 4.082077, 'file': 'de_train_radar_psd.png',    'zh': '列车停放站 Train'},
+    'de_cbble':    {'pos_x': -3615.0, 'pos_y': 2712.0, 'scale': 4.724792, 'file': 'de_cbble_radar_psd.png', 'zh': '古堡激战 Cobblestone'},
     'de_cache':    {'pos_x': -2000.0, 'pos_y': 3250.0, 'scale': 5.5,      'file': 'de_cache_radar_psd.png',    'zh': '死城之谜 Cache'},
 }
 

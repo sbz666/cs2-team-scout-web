@@ -121,15 +121,29 @@ function fail(e) {
 }
 const isUtility = k => /detonate|startburn/.test(k);
 const radar = new Image();
-radar.src = data.radar;
+if (data.radar) radar.src = data.radar;
+let floor = 'upper';
+const usingArtwork = () => Boolean(data.radar && (!data.levels || floor === 'upper'));
+const onFloor = z => !data.levels || (Number.isFinite(z) && z >= data.levels[0] && z <= data.levels[2] && (z < data.levels[1] ? 'lower' : 'upper') === floor);
+
+function floorPicker(parent) {
+  if (!data.levels) return;
+  select(parent, tr('楼层', 'Level'), [['upper', tr('上层', 'Upper')], ['lower', tr('下层', 'Lower')]], floor, value => {
+    floor = value;
+    render();
+  });
+}
 
 function canvas(parent) {
-  if (!data.radar || !data.cfg) {
+  if (!data.cfg) {
     el('p', tr('当前地图缺少已核实的底图或楼层校准。可继续查看回合证据。',
       'No matched radar image and calibration. Round evidence remains available below.'), parent);
     return null
   }
-  if (data.licensed_radar) {
+  if (!usingArtwork()) {
+    el('p', tr('实测坐标网格。此地图或楼层暂无已核实底图。','Measured coordinate grid. No verified artwork for this map or level.'), parent).className = 'meta';
+  }
+  if (data.licensed_radar && usingArtwork()) {
     const note = el('p', tr('自绘战术底图 · ', 'Illustrated tactical map · '), parent);
     note.className = 'meta';
     const credit = el('a', 'Minimaps by setpos.gg', note);
@@ -151,10 +165,27 @@ function uv(x, y) {
   return [(x - data.cfg.pos_x) / data.cfg.scale, (data.cfg.pos_y - y) / data.cfg.scale]
 }
 
+function drawSurface(g) {
+  if (usingArtwork()) {
+    g.drawImage(radar, 0, 0, 1024, 1024);
+    return;
+  }
+  g.fillStyle = '#151a20';
+  g.fillRect(0, 0, 1024, 1024);
+  g.strokeStyle = '#283440';
+  g.lineWidth = 1;
+  g.beginPath();
+  for (let xy = 64; xy < 1024; xy += 64) {
+    g.moveTo(xy, 0); g.lineTo(xy, 1024);
+    g.moveTo(0, xy); g.lineTo(1024, xy);
+  }
+  g.stroke();
+}
+
 function background(c) {
   const g = c.getContext('2d');
   g.clearRect(0, 0, 1024, 1024);
-  g.drawImage(radar, 0, 0, 1024, 1024);
+  drawSurface(g);
   return g
 }
 
@@ -177,6 +208,7 @@ async function showHeat(c, rows, version) {
     heat = v;
     render()
   });
+  floorPicker(c);
   const cv = canvas(c),
     cells = new Map(),
     places = new Map(),
@@ -202,7 +234,7 @@ async function showHeat(c, rows, version) {
         heat ===
         'post' && (pl == null || sec < pl)) continue;
       for (const p of ps) {
-        if (!matchPlayer(p, s) || !after.some(q => q[0] === p[0] && q[1] === s)) continue;
+        if (!onFloor(p[4]) || !matchPlayer(p, s) || !after.some(q => q[0] === p[0] && q[1] === s)) continue;
         if (['kill', 'death', 'utility', 'throw', 'opening_duel'].includes(heat)) continue;
         n++;
         coverage.add(r.n);
@@ -221,7 +253,7 @@ async function showHeat(c, rows, version) {
     if (['kill', 'death', 'utility', 'throw', 'opening_duel'].includes(heat)) {
       for (const e of r.events) {
         if (!(heat === 'utility' ? isUtility(e.kind) : heat === 'throw' ? e.kind === 'grenade_thrown' : heat ===
-            'opening_duel' ? e === r.events.find(x => x.kind === 'damage') : e.kind === heat) || !e.xy || !(e
+            'opening_duel' ? e === r.events.find(x => x.kind === 'damage') : e.kind === heat) || !e.xy || !onFloor(e.z) || !(e
             .pid in
             data.teams[team].players) || player && player !== e.pid) continue;
         n++;
@@ -231,7 +263,7 @@ async function showHeat(c, rows, version) {
     }
   }
   if (cv) {
-    await radar.decode();
+    if (usingArtwork()) await radar.decode();
     if (version !== epoch) return;
     const g = background(cv),
       max = Math.max(1, ...cells.values());
@@ -261,6 +293,7 @@ async function showHeat(c, rows, version) {
 async function showReplay(c, r, version) {
   const stream = await frames(r);
   if (version !== epoch) return;
+  floorPicker(c);
   const cv = canvas(c),
     controls = el('div', null, c);
   controls.className = 'row';
@@ -273,14 +306,14 @@ async function showReplay(c, r, version) {
     g.translate(512, 512);
     g.scale(zoom, zoom);
     g.translate(-512, -512);
-    if (zoom !== 1) g.drawImage(radar, 0, 0, 1024, 1024);
+    if (zoom !== 1) drawSurface(g);
     const frame = frameAt(stream, time);
     const paths = new Map();
     if (trail) {
       for (const [sec, ps] of stream) {
         if (sec > time) break;
         for (const p of ps) {
-          if ((ownOnly && r[p[1]] !== team) || (player && data.roster[p[0]][0] !== player)) continue;
+          if (!onFloor(p[4]) || (ownOnly && r[p[1]] !== team) || (player && data.roster[p[0]][0] !== player)) continue;
           const last = paths.get(p[0]),
             pos = uv(p[2], p[3]);
           if (last && sec - last.sec === 1) {
@@ -299,7 +332,7 @@ async function showReplay(c, r, version) {
       }
     }
     for (const p of frame?.[1] || []) {
-      if ((ownOnly && r[p[1]] !== team) || (player && data.roster[p[0]][0] !== player)) continue;
+      if (!onFloor(p[4]) || (ownOnly && r[p[1]] !== team) || (player && data.roster[p[0]][0] !== player)) continue;
       if (r.events.some(e => e.kind === 'death' && e.pid === data.roster[p[0]][0] && e.time >= frame[0] && e
           .time <=
           time)) continue;
@@ -323,8 +356,8 @@ async function showReplay(c, r, version) {
       }
     }
     for (const e of r.events) {
-      if (e.xy && e.time <= time && time - e.time <= 2 && (e.kind === 'kill' || e.kind === 'bomb_planted' ||
-          utility && isUtility(e.kind))) {
+      if (e.xy && onFloor(e.z) && e.time <= time && time - e.time <= 2 && (e.kind === 'kill' || e.kind === 'death' || e.kind === 'bomb_planted' ||
+          utility && (isUtility(e.kind) || e.kind === 'grenade_thrown'))) {
         const [x, y] = uv(...e.xy);
         g.fillStyle = '#fc5';
         g.font = '18px system-ui';
@@ -338,9 +371,9 @@ async function showReplay(c, r, version) {
       let pos = null;
       if (bomb.kind === 'bomb_pickup') {
         const carrier = frame?.[1].find(p => data.roster[p[0]][0] === bomb.pid);
-        if (carrier) pos = carrier.slice(2, 4)
+        if (carrier && onFloor(carrier[4])) pos = carrier.slice(2, 4)
       }
-      if (bomb.kind === 'bomb_planted') pos = bomb.xy;
+      if (bomb.kind === 'bomb_planted' && onFloor(bomb.z)) pos = bomb.xy;
       if (pos) {
         const [u, v] = uv(...pos);
         g.fillStyle = '#fff372';
@@ -352,14 +385,14 @@ async function showReplay(c, r, version) {
     g.restore()
   }
   if (cv) {
-    await radar.decode();
+    if (usingArtwork()) await radar.decode();
     if (version !== epoch) return;
     cv.onclick = ev => {
       const box = cv.getBoundingClientRect(),
         x = ((ev.clientX - box.left) * 1024 / box.width - 512) / zoom + 512,
         y = ((ev.clientY - box.top) * 1024 / box.height - 512) / zoom + 512;
       const ps = frameAt(stream, time)?.[1] || [];
-      const hit = ps.map(p => {
+      const hit = ps.filter(p => onFloor(p[4])).map(p => {
         const [u, v] = uv(p[2], p[3]);
         return [Math.hypot(x - u, y - v), p]
       }).sort((a, b) => a[0] - b[0])[0];
