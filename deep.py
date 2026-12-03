@@ -4,7 +4,7 @@ import math
 from collections import Counter, defaultdict
 from pathlib import Path
 
-from analyzer import actor, col, key, round_id, tick
+from analyzer import actor, actor_name, col, key, round_id, tick
 from map_zones import classify_place, infer_plant_site, normalize_map_name
 
 TICKS_PER_SEC = 64
@@ -14,8 +14,11 @@ EVENT_NAMES = [
     'round_freeze_end',
     'round_end',
     'bomb_planted',
-    'bomb_defused',
+    'bomb_defused', 'bomb_begindefuse', 'bomb_beginplant', 'bomb_pickup',
+    'bomb_dropped', 'bomb_exploded', 'grenade_thrown', 'decoy_detonate',
     'player_death',
+    'player_hurt',
+    'player_blind',
     'flashbang_detonate',
     'smokegrenade_detonate',
     'hegrenade_detonate',
@@ -40,6 +43,14 @@ def _team(v) -> str | None:
         return 'CT'
     if s in ('T', 'TERRORIST', 'TERRORISTS', '2'):
         return 'T'
+    try:
+        numeric = int(float(s))
+        if numeric == 3:
+            return 'CT'
+        if numeric == 2:
+            return 'T'
+    except (ValueError, TypeError):
+        pass
     return None
 
 
@@ -116,6 +127,8 @@ def _pick_equip(p: dict) -> float | None:
 def event_data(parser, name: str, coordinates: bool = False):
     problems = []
     attempts = []
+    if name == 'round_freeze_end':
+        attempts.append(dict(other=['total_rounds_played', 'is_warmup_period']))
     if coordinates:
         attempts += [
             dict(player=['X', 'Y', 'Z', 'last_place_name'], other=['total_rounds_played']),
@@ -131,9 +144,9 @@ def event_data(parser, name: str, coordinates: bool = False):
     return [], '; '.join(problems[-2:])
 
 
-def _clean_live_rounds(events: dict) -> list[dict]:
+def _clean_live_rounds(events: dict, ticks_per_sec: int = TICKS_PER_SEC) -> list[dict]:
     """Build ordered live round windows [start_tick, end_tick), dropping warmup, knife rounds, and restored backups."""
-    freeze_raw = [e for e in events.get('round_freeze_end', []) if tick(e) is not None]
+    freeze_raw = [e for e in events.get('round_freeze_end', []) if tick(e) is not None and str(e.get('is_warmup_period')).lower() not in ('true','1')]
     if not freeze_raw:
         raise ValueError('缺少 round_freeze_end 事件，无法重建回合时间线。')
 
@@ -142,8 +155,8 @@ def _clean_live_rounds(events: dict) -> list[dict]:
     match_starts = [tick(e) for e in events.get('round_announce_match_start', []) if tick(e) is not None]
     if match_starts:
         last_start = max(match_starts)
-        after = [e for e in freeze_raw if tick(e) >= last_start - 10 * TICKS_PER_SEC]
-        if len(after) >= 6:
+        after = [e for e in freeze_raw if tick(e) >= last_start]
+        if after:
             freeze_raw = after
 
     by_rid: dict[int, dict] = {}
@@ -155,31 +168,61 @@ def _clean_live_rounds(events: dict) -> list[dict]:
         except (TypeError, ValueError):
             rid_int = fallback_idx
         fallback_idx += 1
+        # A restored round invalidates later rounds played on the abandoned branch.
+        for stale in [i for i in by_rid if i > rid_int]:
+            del by_rid[stale]
         prev = by_rid.get(rid_int)
         if prev is None or tick(ev) > tick(prev):
             by_rid[rid_int] = ev
 
     ordered = sorted(by_rid.items(), key=lambda kv: tick(kv[1]))
 
+    round_end_ticks = sorted(
+        tick(e) for e in events.get('round_end', []) if tick(e) is not None
+    )
+    final_tick = max(
+        (
+            tick(e)
+            for records in events.values()
+            for e in records
+            if tick(e) is not None
+        ),
+        default=tick(ordered[-1][1]),
+    )
+
     windows = []
     for idx, (rid_int, ev) in enumerate(ordered):
         start_t = tick(ev)
-        end_t = tick(ordered[idx + 1][1]) - 1 if idx + 1 < len(ordered) else 10**12
+        next_start = tick(ordered[idx + 1][1]) if idx + 1 < len(ordered) else None
+        interval_end = next_start - 1 if next_start is not None else final_tick
+        completed = [
+            end_t for end_t in round_end_ticks
+            if start_t <= end_t <= interval_end
+        ]
         windows.append({
             'round_idx': rid_int,
             'round_num': idx + 1,
             'freeze_tick': start_t,
-            'end_tick': end_t,
+            'end_tick': max(start_t, min(completed) if completed else interval_end),
+            'complete': bool(completed),
         })
     return windows
 
 
-def read_deep(path: str | Path, progress=lambda _: None, phases=DEFAULT_PHASES) -> dict:
-    from demoparser2 import DemoParser
+def _header_tickrate(header: dict) -> int:
+    for name in ('tickrate', 'tick_rate', 'demo_tickrate'):
+        value = _float_or_none(header.get(name))
+        if value is not None and 32 <= value <= 128:
+            return int(round(value))
+    return TICKS_PER_SEC
 
+
+def read_deep(path: str | Path, progress=lambda _: None, phases=DEFAULT_PHASES) -> dict:
     p = Path(path)
     if not p.is_file() or p.suffix.lower() != '.dem':
         raise ValueError(f'请选择有效 .dem 文件: {path}')
+
+    from demoparser2 import DemoParser
 
     progress(f'正在加载 Demo: {p.name}')
     parser = DemoParser(str(p))
@@ -190,12 +233,14 @@ def read_deep(path: str | Path, progress=lambda _: None, phases=DEFAULT_PHASES) 
     except Exception:
         header = {}
     map_name = normalize_map_name(header.get('map_name'))
+    ticks_per_sec = _header_tickrate(header)
 
     events = {}
     warnings = {}
     coord_events = {
-        'player_death', 'bomb_planted',
-        'flashbang_detonate', 'smokegrenade_detonate',
+        'player_death', 'player_hurt', 'bomb_planted',
+        'flashbang_detonate', 'smokegrenade_detonate', 'grenade_thrown', 'decoy_detonate',
+        'bomb_pickup', 'bomb_dropped', 'bomb_beginplant', 'bomb_begindefuse', 'bomb_defused',
         'hegrenade_detonate', 'molotov_detonate', 'inferno_startburn',
     }
     for name in EVENT_NAMES:
@@ -205,17 +250,17 @@ def read_deep(path: str | Path, progress=lambda _: None, phases=DEFAULT_PHASES) 
         if error and name != 'round_announce_match_start':
             warnings[name] = error
 
-    windows = _clean_live_rounds(events)
+    windows = _clean_live_rounds(events, ticks_per_sec)
 
     wanted: dict[int, tuple[int, int]] = {}
     terrain_ticks: set[int] = set()
     for w in windows:
         for sec in phases:
-            st = w['freeze_tick'] + int(sec * TICKS_PER_SEC)
+            st = w['freeze_tick'] + int(sec * ticks_per_sec)
             if st < w['end_tick']:
                 wanted[st] = (w['round_num'], sec)
         for tsec in TERRAIN_EXTRA_SECS:
-            tt = w['freeze_tick'] + int(tsec * TICKS_PER_SEC)
+            tt = w['freeze_tick'] + int(tsec * ticks_per_sec)
             if tt < w['end_tick'] and tt not in wanted:
                 terrain_ticks.add(tt)
 
@@ -248,6 +293,8 @@ def read_deep(path: str | Path, progress=lambda _: None, phases=DEFAULT_PHASES) 
         ['X', 'Y', 'team_num'],
     ]
 
+    prop_groups.insert(0, [*prop_groups[0], 'yaw', 'armor_value', 'balance'])
+
     def extract(ticks_set: set[int], label: str, custom_groups=None) -> list[dict]:
         if not ticks_set:
             return []
@@ -261,7 +308,30 @@ def read_deep(path: str | Path, progress=lambda _: None, phases=DEFAULT_PHASES) 
                 errs.append(f'{label}: {str(e)[:120]}')
         return []
 
-    samples = extract(set(wanted), '提取各回合玩家站位与经济')
+    # One position extraction serves legacy phase snapshots and the V3 replay.
+    replay_ticks = {t: w['round_num'] for w in windows
+                    for t in range(w['freeze_tick'], w['end_tick'] + 1, ticks_per_sec)}
+    sampled_rows = extract(set(wanted) | replay_ticks.keys(), '提取实况站位与经济')
+    samples = [row for row in sampled_rows if tick(row) in wanted]
+    replay = defaultdict(dict)
+    seen = set()
+    for row in sampled_rows:
+        t = tick(row)
+        rid = replay_ticks.get(t)
+        pid = ident(row)
+        side = _team(col(row, 'team_name', 'team_num'))
+        hp = _float_or_none(row.get('health'))
+        alive = row.get('is_alive')
+        xy = loc(row)
+        if not rid or not pid or not side or not xy or (hp is None and alive is not True):
+            continue
+        if alive is False or (hp is not None and hp <= 0) or (t, pid) in seen:
+            continue
+        seen.add((t, pid))
+        replay[rid].setdefault(t, []).append([pid, side, *xy, loc_z(row), place(row),
+            int(hp) if hp is not None else None, key(row.get('active_weapon_name')),
+            _float_or_none(row.get('yaw')), _float_or_none(row.get('armor_value')), _float_or_none(row.get('balance'))])
+    del sampled_rows, seen
     for r in samples:
         mark = wanted.get(tick(r))
         if mark:
@@ -278,6 +348,7 @@ def read_deep(path: str | Path, progress=lambda _: None, phases=DEFAULT_PHASES) 
     terrain_samples = extract(terrain_ticks, '采样地图3D高低差地形', terrain_groups)
 
     return {
+        'replay': replay,
         'demo_file': p.name,
         'map_name': map_name,
         'header': header,
@@ -289,7 +360,8 @@ def read_deep(path: str | Path, progress=lambda _: None, phases=DEFAULT_PHASES) 
         'warnings': warnings,
         'sample_warnings': errs,
         'phase_seconds': list(phases),
-        'tickrate_assumption': TICKS_PER_SEC,
+        'tickrate_assumption': ticks_per_sec,
+        'ticks_per_sec': ticks_per_sec,
     }
 
 
@@ -321,17 +393,35 @@ def _is_knife_round(round_kills: list[dict], ct_players: list[dict], t_players: 
 def _classify_economy(avg_equip: float | None, is_pistol: bool, rifle_count: int = 0) -> str:
     if is_pistol:
         return 'pistol'
-    if rifle_count >= 3:
+    if rifle_count >= 3 or (avg_equip is not None and avg_equip >= 3100):
         return 'full'
     if avg_equip is None:
         if rifle_count >= 1:
             return 'force'
         return 'unknown'
-    if avg_equip < 1600 and rifle_count == 0:
-        return 'eco'
-    if avg_equip < 3100:
+    if rifle_count >= 1:
         return 'force'
-    return 'full'
+    if avg_equip < 1600:
+        return 'eco'
+    return 'half'
+
+
+def _is_pistol_round(
+    round_index: int,
+    is_side_swap: bool,
+    half_index: int,
+    ct_avg: float | None,
+    t_avg: float | None,
+    ct_rifles: int,
+    t_rifles: int,
+) -> bool:
+    is_expected_pistol = round_index == 0 or (is_side_swap and half_index == 2)
+    if not is_expected_pistol or ct_avg is None or t_avg is None:
+        return False
+    return (
+        ct_rifles == 0 and t_rifles == 0
+        and ct_avg <= 1450 and t_avg <= 1450
+    )
 
 
 def _identify_rosters(rounds_raw: list[dict]) -> tuple[dict, dict]:
@@ -348,8 +438,8 @@ def _identify_rosters(rounds_raw: list[dict]) -> tuple[dict, dict]:
                     if p['steamid']:
                         names_map[p['steamid']] = p['name'] or p['steamid']
         if not seed_ct or not seed_t:
-            ct0 = next((m['players'] for m in r['sides']['CT']['timeline'] if m['sec'] == 0), [])
-            t0 = next((m['players'] for m in r['sides']['T']['timeline'] if m['sec'] == 0), [])
+            ct0 = next((m['players'] for m in r['sides']['CT']['timeline'] if len(m['players']) >= 3), [])
+            t0 = next((m['players'] for m in r['sides']['T']['timeline'] if len(m['players']) >= 3), [])
             if len(ct0) >= 3 and len(t0) >= 3:
                 seed_ct = {p['steamid'] for p in ct0 if p['steamid']}
                 seed_t = {p['steamid'] for p in t0 if p['steamid']}
@@ -360,15 +450,16 @@ def _identify_rosters(rounds_raw: list[dict]) -> tuple[dict, dict]:
     for r in rounds_raw:
         ct_tl = r['sides']['CT']['timeline']
         t_tl = r['sides']['T']['timeline']
-        ct_ids = {p['steamid'] for m in ct_tl[:2] for p in m['players'] if p['steamid']}
-        t_ids = {p['steamid'] for m in t_tl[:2] for p in m['players'] if p['steamid']}
+        ct_ids = {p['steamid'] for m in ct_tl for p in m['players'] if p['steamid']}
+        t_ids = {p['steamid'] for m in t_tl for p in m['players'] if p['steamid']}
 
         score_1_ct = len(ct_ids & team1_ids) + len(t_ids & team2_ids)
         score_2_ct = len(ct_ids & team2_ids) + len(t_ids & team1_ids)
 
-        if score_1_ct >= score_2_ct:
+        if score_1_ct > score_2_ct:
             r['ct_team_id'] = 'team_1'
             r['t_team_id'] = 'team_2'
+            r['team_assignment_source'] = 'steamid_overlap'
             for m in ct_tl[:1]:
                 for p in m['players']:
                     if p.get('clan'):
@@ -377,9 +468,10 @@ def _identify_rosters(rounds_raw: list[dict]) -> tuple[dict, dict]:
                 for p in m['players']:
                     if p.get('clan'):
                         clan_t[p['clan']] += 1
-        else:
+        elif score_2_ct > score_1_ct:
             r['ct_team_id'] = 'team_2'
             r['t_team_id'] = 'team_1'
+            r['team_assignment_source'] = 'steamid_overlap'
             for m in ct_tl[:1]:
                 for p in m['players']:
                     if p.get('clan'):
@@ -388,6 +480,16 @@ def _identify_rosters(rounds_raw: list[dict]) -> tuple[dict, dict]:
                 for p in m['players']:
                     if p.get('clan'):
                         clan_ct[p['clan']] += 1
+        else:
+            r['ct_team_id'] = None
+            r['t_team_id'] = None
+            r['team_assignment_source'] = 'unknown'
+        if r.get('ct_team_id') == 'team_1':
+            team1_ids.update(ct_ids - team2_ids)
+            team2_ids.update(t_ids - team1_ids)
+        elif r.get('ct_team_id') == 'team_2':
+            team2_ids.update(ct_ids - team1_ids)
+            team1_ids.update(t_ids - team2_ids)
 
     def make_label(clan_counter: Counter, pids: set[str], fallback: str) -> str:
         if clan_counter:
@@ -400,18 +502,45 @@ def _identify_rosters(rounds_raw: list[dict]) -> tuple[dict, dict]:
     teams = {
         'team_1': {
             'id': 'team_1',
-            'name': make_label(clan_ct, team1_ids, 'Team A'),
+            'name': make_label(clan_ct, team1_ids, 'Team A') if team1_ids else 'Team A (阵容未确认)',
             'steamids': sorted(team1_ids),
             'players': {pid: names_map.get(pid, pid) for pid in sorted(team1_ids)},
         },
         'team_2': {
             'id': 'team_2',
-            'name': make_label(clan_t, team2_ids, 'Team B'),
+            'name': make_label(clan_t, team2_ids, 'Team B') if team2_ids else 'Team B (阵容未确认)',
             'steamids': sorted(team2_ids),
             'players': {pid: names_map.get(pid, pid) for pid in sorted(team2_ids)},
         },
     }
     return teams, names_map
+
+
+def _assign_half_labels(rounds: list[dict]) -> list[tuple[bool, int]]:
+    assignments = []
+    half_idx = 1
+    prev_ct_team = None
+    for i, round_data in enumerate(rounds):
+        current_ct_team = round_data.get('ct_team_id')
+        is_side_swap = (
+            prev_ct_team is not None
+            and current_ct_team is not None
+            and current_ct_team != prev_ct_team
+        )
+        if is_side_swap:
+            half_idx += 1
+        if current_ct_team is not None:
+            prev_ct_team = current_ct_team
+
+        if round_data.get('raw_round_idx', i) >= 24 or half_idx >= 3:
+            round_data['half'] = '加时赛'
+        elif half_idx == 1:
+            round_data['half'] = '上半场'
+        else:
+            round_data['half'] = '下半场'
+        round_data['is_overtime'] = round_data['half'] == '加时赛'
+        assignments.append((is_side_swap, half_idx))
+    return assignments
 
 
 def summaries(raw: dict) -> dict:
@@ -454,7 +583,7 @@ def summaries(raw: dict) -> dict:
         site = infer_plant_site(map_name, p_place, col(e, 'site', 'bombsite'))
         plants_by_r[rnum].append({
             'tick': tick(e),
-            'elapsed_s': round((tick(e) - win_by_rnum[rnum]['freeze_tick']) / TICKS_PER_SEC, 1),
+            'elapsed_s': round((tick(e) - win_by_rnum[rnum]['freeze_tick']) / raw.get('ticks_per_sec', TICKS_PER_SEC), 1),
             'site': site,
             'place': p_place,
             'xy': loc(e),
@@ -467,6 +596,45 @@ def summaries(raw: dict) -> dict:
         rnum = _find_round_num(tick(e), windows)
         if rnum is not None:
             kills_by_r[rnum].append(e)
+
+    damage_by_r = defaultdict(list)
+    for e in events.get('player_hurt', []):
+        rnum = _find_round_num(tick(e), windows)
+        if rnum is None:
+            continue
+        damage_by_r[rnum].append({
+            'tick': tick(e),
+            'elapsed_s': round(
+                (tick(e) - win_by_rnum[rnum]['freeze_tick']) / raw.get('ticks_per_sec', TICKS_PER_SEC),
+                1,
+            ),
+            'attacker_id': actor(e, 'attacker'),
+            'victim_id': actor(e, 'victim'),
+            'attacker': actor_name(e, 'attacker'),
+            'victim': actor_name(e, 'victim'),
+            'damage': _float_or_none(col(e, 'dmg_health', 'damage', 'health_damage')),
+            'weapon': key(col(e, 'weapon')) or None,
+            'hitgroup': key(col(e, 'hitgroup')) or None,
+            'attacker_xy': loc({'x': e.get('attacker_X'), 'y': e.get('attacker_Y')}),
+        })
+
+    blinds_by_r = defaultdict(list)
+    for e in events.get('player_blind', []):
+        rnum = _find_round_num(tick(e), windows)
+        if rnum is None:
+            continue
+        blinds_by_r[rnum].append({
+            'tick': tick(e),
+            'elapsed_s': round(
+                (tick(e) - win_by_rnum[rnum]['freeze_tick']) / raw.get('ticks_per_sec', TICKS_PER_SEC),
+                1,
+            ),
+            'attacker_id': actor(e, 'attacker'),
+            'victim_id': key(col(e, 'user_steamid', 'victim_steamid', 'steamid', 'userid')),
+            'attacker': actor_name(e, 'attacker'),
+            'victim': key(col(e, 'user_name', 'victim_name', 'name', 'userid')),
+            'duration_s': _float_or_none(col(e, 'blind_duration', 'duration')),
+        })
 
     util_kinds = (
         'smokegrenade_detonate',
@@ -482,20 +650,31 @@ def summaries(raw: dict) -> dict:
             if rnum is None:
                 continue
             t = tick(e)
-            u_xy = loc(e)
+            u_xy = loc({'x': e.get('x'), 'y': e.get('y')})
             if not u_xy:
                 continue
             util_by_r[rnum].append({
                 'type': kind,
                 'tick': t,
-                'elapsed_s': round((t - win_by_rnum[rnum]['freeze_tick']) / TICKS_PER_SEC, 1),
+                'elapsed_s': round((t - win_by_rnum[rnum]['freeze_tick']) / raw.get('ticks_per_sec', TICKS_PER_SEC), 1),
                 'player': key(col(e, 'user_name', 'player_name', 'user_steamid', 'steamid')),
                 'steamid': ident(e),
                 'place': place(e),
                 'zone': classify_place(map_name, place(e)),
                 'xy': u_xy,
-                'z': loc_z(e),
+                'z': _float_or_none(e.get('z')), 
             })
+    for rnum, utilities in util_by_r.items():
+        molotovs = [u for u in utilities if u['type'] == 'molotov_detonate']
+        util_by_r[rnum] = [
+            u for u in utilities
+            if u['type'] != 'inferno_startburn'
+            or not any(
+                abs(u['tick'] - molotov['tick']) <= raw.get('ticks_per_sec', TICKS_PER_SEC)
+                and math.hypot(u['xy'][0] - molotov['xy'][0], u['xy'][1] - molotov['xy'][1]) <= 256
+                for molotov in molotovs
+            )
+        ]
 
     duel_grid = defaultdict(list)
     for p in raw.get('duel_snapshots', []):
@@ -523,12 +702,24 @@ def summaries(raw: dict) -> dict:
             elif pz is not None and terrain_cells[cell][2] == 0.0:
                 terrain_cells[cell][2] = round(pz, 1)
 
+    objective_by_round = defaultdict(list)
+    for kind in ('round_freeze_end', 'round_end', 'bomb_defused', 'bomb_begindefuse',
+                 'bomb_beginplant', 'bomb_pickup', 'bomb_dropped', 'bomb_exploded',
+                 'grenade_thrown', 'decoy_detonate'):
+        for event in events.get(kind, []):
+            t = tick(event)
+            number = _find_round_num(t, windows)
+            if number is not None:
+                objective_by_round[number].append({
+                    'type': kind, 'tick': t, 'player': key(col(event,'user_name','player_name')),
+                    'detail': key(col(event,'reason','weapon')), 'xy': loc(event), 'pid': ident(event),
+                    'elapsed_s': (t-win_by_rnum[number]['freeze_tick']) / raw.get('ticks_per_sec', TICKS_PER_SEC),
+                })
     rounds = []
     for w in windows:
         rnum = w['round_num']
         phases = grid.get(rnum, {})
-        if not phases:
-            continue
+        # Event-only rounds remain available when position sampling failed.
 
         sides = {}
         for side in ('CT', 'T'):
@@ -601,11 +792,12 @@ def summaries(raw: dict) -> dict:
             vic_place = place(vic_snap) if vic_snap else place(e)
             mapped_kills.append({
                 'tick': t,
-                'elapsed_s': round((t - w['freeze_tick']) / TICKS_PER_SEC, 1) if t is not None else None,
+                'elapsed_s': round((t - w['freeze_tick']) / raw.get('ticks_per_sec', TICKS_PER_SEC), 1) if t is not None else None,
                 'attacker': key(col(e, 'attacker_name', 'attacker_steamid')),
                 'victim': key(col(e, 'user_name', 'user_steamid', 'victim_name')),
                 'attacker_id': aid,
                 'victim_id': vid,
+                'assister_id': key(e.get('assister_steamid')),
                 'attacker_side': _team(col(att_snap, 'team_name', 'team_num')) if att_snap else None,
                 'victim_side': _team(col(vic_snap, 'team_name', 'team_num')) if vic_snap else None,
                 'attacker_place': att_place,
@@ -614,64 +806,90 @@ def summaries(raw: dict) -> dict:
                 'victim_zone': classify_place(map_name, vic_place),
                 'weapon': key(col(e, 'weapon')) or None,
                 'headshot': bool(col(e, 'headshot')),
+                'attacker_event_xy': loc({'x': e.get('attacker_X'), 'y': e.get('attacker_Y')}),
+                'victim_event_xy': loc({'x': e.get('user_X'), 'y': e.get('user_Y')}),
                 'attacker_xy': loc(att_snap) if att_snap else None,
                 'victim_xy': loc(vic_snap) if vic_snap else loc(e),
                 'attacker_z': loc_z(att_snap) if att_snap else None,
                 'victim_z': loc_z(vic_snap) if vic_snap else loc_z(e),
             })
 
-        ct0 = next((m['players'] for m in sides['CT']['timeline'] if m['sec'] == 0), [])
-        t0 = next((m['players'] for m in sides['T']['timeline'] if m['sec'] == 0), [])
-        if len(rounds) == 0 and _is_knife_round(mapped_kills, ct0, t0, plants_by_r.get(rnum, [])):
-            continue
+        # Live windows already exclude explicit warmup and superseded starts.
+        # A legitimate live round may also end entirely in knife kills.
 
         rounds.append({
             'round': len(rounds) + 1,
             'raw_round_idx': w['round_idx'],
+            'complete': w.get('complete', False),
+            'frames': [[(t-w['freeze_tick']) / raw.get('ticks_per_sec', TICKS_PER_SEC), ps]
+                       for t, ps in sorted(raw.get('replay', {}).get(rnum, {}).items())],
+            'objective_events': objective_by_round[rnum],
             'freeze_tick': w['freeze_tick'],
+            'round_end_tick': w['end_tick'],
+            'ticks_per_sec': raw.get('ticks_per_sec', TICKS_PER_SEC),
             'winner': winner_by_r.get(rnum),
             'sides': sides,
             'plants': plants_by_r.get(rnum, []),
             'kills': mapped_kills,
             'utility': sorted(util_by_r.get(rnum, []), key=lambda u: u['tick'] or 0),
+            'damage': damage_by_r.get(rnum, []),
+            'blinds': blinds_by_r.get(rnum, []),
         })
 
     teams, _ = _identify_rosters(rounds)
 
+    for r in rounds:
+        players_by_id = {}
+        for side in ('CT', 'T'):
+            team_for_side = r.get(f'{side.lower()}_team_id')
+            if not team_for_side:
+                continue
+            for moment in r['sides'][side]['timeline']:
+                for player in moment['players']:
+                    if player.get('steamid'):
+                        players_by_id[player['steamid']] = team_for_side
+
+        def event_team(player_id: str | None, side: str | None = None) -> str | None:
+            if side == 'CT':
+                return r.get('ct_team_id')
+            if side == 'T':
+                return r.get('t_team_id')
+            return players_by_id.get(player_id or '')
+
+        for kill in r['kills']:
+            kill['attacker_team_id'] = event_team(kill.get('attacker_id'), kill.get('attacker_side'))
+            kill['victim_team_id'] = event_team(kill.get('victim_id'), kill.get('victim_side'))
+        for utility_event in r['utility']:
+            utility_event['team_id'] = event_team(utility_event.get('steamid'))
+        for hit in r['damage']:
+            hit['attacker_team_id'] = event_team(hit.get('attacker_id'))
+            hit['victim_team_id'] = event_team(hit.get('victim_id'))
+        for blind in r['blinds']:
+            blind['attacker_team_id'] = event_team(blind.get('attacker_id'))
+            blind['victim_team_id'] = event_team(blind.get('victim_id'))
+
     score = {'team_1': 0, 'team_2': 0}
-    half_idx = 1
-    prev_ct_team = None
+    half_assignments = _assign_half_labels(rounds)
     for i, r in enumerate(rounds):
-        is_side_swap = prev_ct_team is not None and r['ct_team_id'] != prev_ct_team
-        if is_side_swap:
-            half_idx += 1
-        prev_ct_team = r['ct_team_id']
-
-        if i >= 24 or half_idx >= 3:
-            half_label = '加时赛'
-        elif half_idx == 1:
-            half_label = '上半场'
+        is_side_swap, half_idx = half_assignments[i]
+        current_ct_team = r.get('ct_team_id')
+        if current_ct_team and r.get('t_team_id'):
+            r['score_before'] = {
+                'ct': score[current_ct_team],
+                't': score[r['t_team_id']],
+            }
         else:
-            half_label = '下半场'
-
-        r['half'] = half_label
-        r['score_before'] = {
-            'ct': score[r['ct_team_id']],
-            't': score[r['t_team_id']],
-        }
+            r['score_before'] = None
 
         ct_avg = r['sides']['CT']['equipment_avg']
         t_avg = r['sides']['T']['equipment_avg']
         ct_rifles = r['sides']['CT'].get('rifle_count', 0)
         t_rifles = r['sides']['T'].get('rifle_count', 0)
-        equip_looks_pistol = (
-            ct_rifles == 0 and t_rifles == 0
-            and (ct_avg is None or ct_avg <= 1450)
-            and (t_avg is None or t_avg <= 1450)
+        is_pistol = _is_pistol_round(
+            (0 if i == 0 and r.get('raw_round_idx') in (0, 1) else r.get('raw_round_idx', i)),
+            is_side_swap, half_idx, ct_avg, t_avg, ct_rifles, t_rifles
         )
-        is_pistol = (i == 0 or (is_side_swap and half_idx == 2)) and equip_looks_pistol
         r['is_pistol'] = is_pistol
-        r['is_overtime'] = (half_label == '加时赛')
 
         for side in ('CT', 'T'):
             r['sides'][side]['economy'] = _classify_economy(
@@ -680,10 +898,13 @@ def summaries(raw: dict) -> dict:
                 r['sides'][side].get('rifle_count', 0),
             )
 
+        r['winner_team_id'] = None
         if r.get('winner') == 'CT':
-            score[r['ct_team_id']] += 1
+            r['winner_team_id'] = r.get('ct_team_id')
         elif r.get('winner') == 'T':
-            score[r['t_team_id']] += 1
+            r['winner_team_id'] = r.get('t_team_id')
+        if r['winner_team_id'] in score:
+            score[r['winner_team_id']] += 1
 
     return {
         'demo_file': raw.get('demo_file', ''),
@@ -697,9 +918,9 @@ def summaries(raw: dict) -> dict:
         'sample_warnings': raw.get('sample_warnings', []),
         'limitations': [
             'Macro zones (A/Mid/B) are mapped from CS2 NavMesh last_place_name per competitive map.',
-            'Snapshots are sampled at 0/5/10/15/20/25/30/40/50s after freeze_end (64 tick/s).',
+            f"Snapshots are sampled at 0/5/10/15/20/25/30/40/50s after freeze_end ({raw.get('ticks_per_sec', TICKS_PER_SEC)} tick/s).",
             'CT setups represent opening defaults at +15s (before mid-round rotations).',
-            'Economy tiers use peak post-buy current_equip_value (+0~10s) and primary rifle count (Eco <$1600, Force <$3100, Full >=$3100 or >=3 rifles).',
+            'Economy tiers use peak post-buy current_equip_value (+0~10s) and primary rifle count (Eco <$1600 without rifles; Force with rifles below full-buy; Half $1600-$3099 without rifles; Full >=$3100 or >=3 rifles).',
             'Lurker & aggression metrics are behavioral tendencies, not absolute tactical calls; verify key rounds in demo.',
         ],
     }

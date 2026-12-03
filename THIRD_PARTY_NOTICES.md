@@ -1,0 +1,112 @@
+# CS2BZ AI Scout V3.0 第三方声明
+
+本地运行环境为 Python 3.13、Streamlit 1.67.0 和 demoparser2 0.42.2。以下提交号是本次源码审阅快照。Python wheel 的版本单独列示。
+
+| 项目 | 审阅提交 | 许可 | 实际用途 |
+| --- | --- | --- | --- |
+| [demoparser](https://github.com/LaihoE/demoparser) | 0f587c692e781d9aa4244660025c62d70e86d045 | MIT | 已安装的 demoparser2 0.42.2 为唯一 Demo 解析引擎。parse_header、parse_event、parse_ticks。 |
+| [AWPy](https://github.com/pnxenopoulos/awpy) | 3f2a5fcd5b4e5ce37a82c4779ac9ea12ed79763e | MIT | 核对 plot.world_to_pixel 的原点、反向 Y、比例约定。现有地图参数适用于 1024 像素 Mirage 缓存。当前 AWPy 包需要 Python ≥3.11、Polars 2.x，并自带 Rust 解析器，本项目无需安装整包。 |
+| [OpenReplay](https://github.com/Jlembry/OpenReplay) | fe4b0769aef2820fbe5d74f3ec200c383d3f6c97 | MIT，含单列第三方及 Valve 素材说明 | 改编 web/public/app.js 中 tickFrameAt 的二分定位，跳过缺失采样。 |
+| [CS Demo Manager](https://github.com/akiver/cs-demo-manager) | 67f4e293b616176448a26739611f53889b16d4d1 | MIT | 对照 get-scaled-coordinate-x/y 的基准图像换算。未打包桌面应用或其代码。 |
+| [AWPy-data](https://github.com/pnxenopoulos/awpy-data) | f8a79ebf8e71b1000c9398418225182a07469d0d | MIT（代码） | 调研地图构建及多层资源。本次未引入其地图或数据包。 |
+| [Plotly.js](https://github.com/plotly/plotly.js) | 6c183750368dece46a024125a9778de45d6a2b01 | MIT | 仅评估。报告使用浏览器 Canvas。 |
+
+demoparser2 的已装直接依赖为 pandas 3.1.1、NumPy 2.5.5、Polars 2.2.0、PyArrow 26.0.1 和 tqdm 4.70.1。Python 依赖继续通过各自的发行包安装，保留其内置声明。HTML 不包含这些库。多场热图使用 Streamlit 运行环境中的 Pillow。Playwright 和 psutil 仅用于本地验收。
+
+## 雷达与比赛数据
+
+本地使用已有 radar_cache/de_mirage_radar_psd.png 和项目 map_zones.py 中的 Mirage 参数。开源代码的 MIT 授权不覆盖游戏美术。本次没有获得额外的雷达公开分发授权。带底图的离线报告供本地查看，公开发布前应核实相应权利。Demo 和由其生成的选手数据留在本机。
+
+## V3.1 本地地图验收
+
+已对照 AWPy-data 2000951 的 map_data.json 核验 Dust II、Mirage 和 Ancient 的原点、比例和图像方向，并使用其中 Nuke、Vertigo 的 Z 轴分层区间。仅在临时目录读取参考图进行朝向检查。Dust II 和 Ancient 运行时读取本机桌面工程已有缓存，素材不随静态网站构建发布。Dust II 和 Mirage 已用本机真实下包坐标校验，Ancient 还未进行真实录像验收。
+
+## Dust II / Mirage illustrated minimaps
+
+Minimaps by [setpos.gg](https://setpos.gg), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The author expressly allows commercial reuse and describes these as illustrations rather than game radar textures. Included files are the unmodified 1024 px dark PNGs. Repository snapshot [ec0913a39b307b808f425b855e8bcbb0d3e0547c](https://github.com/setposgg/cs2-minimaps/tree/ec0913a39b307b808f425b855e8bcbb0d3e0547c). Full license in `licensed_maps/LICENSE`.
+
+| Map | Upstream file | World origin X/Y | Units per pixel | SHA-256 |
+| --- | --- | --- | --- | --- |
+| Dust II | maps/dust2/dust2-1024.png | -2476 / 3239 | 4.4 | 63c630150c2d85d3701f5c168164d802ab53e6af8d8a3d71eaf224166f2e5b96 |
+| Mirage | maps/mirage/mirage-1024.png | -3230 / 1713 | 5.0 | 29ee84f3f5c75ee375d5a368f65556388e9203cdac95416f0ca730ee2480a513 |
+
+Calibration uses a 1024 px square with positive X to the right and positive world Y up. This grant covers the setpos.gg illustrations. Valve radar textures and local radar caches are intentionally excluded from release packages.
+
+## 上游许可原文
+
+### demoparser
+
+MIT License
+
+Copyright (c) [year] [fullname]
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+### AWPy
+
+MIT License
+
+Copyright (c) 2020-2026 Peter Xenopoulos
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+
+### OpenReplay
+
+MIT License
+
+Copyright (c) 2026 OpenReplay contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+Third-party dependencies have their own licenses. Valve map assets are NOT
+included in this distribution and are NOT covered by this license.
+

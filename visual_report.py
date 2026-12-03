@@ -27,8 +27,9 @@ ECON_ZH = {
     'pistol': '手枪局',
     'eco': 'Eco局',
     'force': '强起局',
+    'half': '半起局',
     'full': '长枪局',
-    'unknown': '常规局',
+    'unknown': '未知',
 }
 
 FONT_SCALES = {
@@ -102,6 +103,25 @@ def get_25d_quads(size: int) -> tuple[list[tuple[float, float]], list[tuple[floa
     src = [(0.0, 0.0), (s, 0.0), (s, s), (0.0, s)]
     dst = [(s * 0.13, s * 0.13), (s * 0.87, s * 0.13), (s * 0.97, s * 0.86), (s * 0.03, s * 0.86)]
     return src, dst
+
+
+LICENSED_RADAR_DIR = Path(__file__).resolve().parent / 'licensed_maps'
+LICENSED_RADAR_FILES = {'de_dust2': 'dust2-1024.png', 'de_mirage': 'mirage-1024.png'}
+LICENSED_RADAR_CREDIT = 'Minimaps by <a href="https://setpos.gg">setpos.gg</a> · <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>'
+
+
+def licensed_radar_path(map_name: str) -> Path | None:
+    filename = LICENSED_RADAR_FILES.get(normalize_map_name(map_name))
+    if filename:
+        path = LICENSED_RADAR_DIR / filename
+        if path.is_file():
+            return path
+    return None
+
+
+def is_licensed_radar(path: Path | None) -> bool:
+    return bool(path and path.parent.resolve() == LICENSED_RADAR_DIR.resolve()
+                and path.name in LICENSED_RADAR_FILES.values())
 
 
 def get_cached_radar_path(map_name: str, cache_dir: Path) -> Path | None:
@@ -196,7 +216,7 @@ def _ct_formation(r: dict, target_sec: int = 15) -> str:
         return '未知'
     c = Counter(p['zone'] for p in moment['players'])
     a_n, m_n, b_n = c.get('A', 0), c.get('Mid', 0), c.get('B', 0)
-    if a_n + m_n + b_n == 0:
+    if a_n + m_n + b_n < 3:
         return '未知'
     return f'{a_n}A-{m_n}中-{b_n}B'
 
@@ -215,8 +235,13 @@ def _t_direction(r: dict) -> str:
         if c['Mid'] >= 3:
             return '中路展开'
         if c['A'] + c['Mid'] + c['B'] >= 3 and sec >= 15:
-            return '默认控图'
-    return '分散控图'
+            return '疑似默认/分散'
+    if not any(
+        sum(p['zone'] in ('A', 'Mid', 'B') for p in moment['players']) >= 3
+        for moment in tl
+    ):
+        return '未知'
+    return '疑似分散 / 默认'
 
 
 def _round_badge(r: dict) -> tuple[str, str, str]:
@@ -224,6 +249,8 @@ def _round_badge(r: dict) -> tuple[str, str, str]:
     ct_e = r['sides']['CT']['economy']
     t_e = r['sides']['T']['economy']
 
+    if ct_e == 'unknown' or t_e == 'unknown':
+        return '经济状态未知', 'unknown', 'unknown'
     if r.get('is_pistol') or ct_e == 'pistol' or t_e == 'pistol':
         return '手枪局', 'pistol', 'pistol'
     if ct_e == 'full' and t_e == 'full':
@@ -234,13 +261,15 @@ def _round_badge(r: dict) -> tuple[str, str, str]:
         return 'CT Eco局', 'eco', 'eco'
     if t_e == 'eco':
         return 'T Eco局', 'eco', 'eco'
+    if ct_e == 'half' or t_e == 'half':
+        return '含半起局', 'half', 'half'
     if ct_e == 'force' and t_e == 'force':
         return '双方强起局', 'force', 'force'
     if ct_e == 'force':
         return 'CT 强起局', 'force', 'force'
     if t_e == 'force':
         return 'T 强起局', 'force', 'force'
-    return '常规长枪局', 'full', 'full'
+    return '未知经济局', 'unknown', 'unknown'
 
 
 def _fmt_money(v) -> str:
@@ -358,19 +387,27 @@ def build_payload(parsed: dict, radar_data_uri: str = '') -> dict:
         utils_out = []
         for u in r.get('utility', []):
             ut = u.get('type', '')
-            if ut not in ('smokegrenade_detonate', 'molotov_detonate', 'inferno_startburn'):
-                continue
             uxy = _finite_xy(u.get('xy'))
             if not uxy:
                 continue
             us = _finite_num(u.get('elapsed_s'))
             uz = _finite_num(u.get('z'))
-            kind = 'smoke' if 'smoke' in ut else 'molly'
+            if 'smoke' in ut:
+                kind = 'smoke'
+            elif 'flash' in ut:
+                kind = 'flash'
+            elif 'hegrenade' in ut:
+                kind = 'he'
+            elif 'molo' in ut or 'inferno' in ut:
+                kind = 'fire'
+            else:
+                continue
             utils_out.append({
                 'k': kind,
                 's': round(us, 1) if us is not None else 0.0,
                 'xy': uxy,
                 'z': round(uz, 1) if uz is not None else None,
+                'source_event': ut,
             })
 
         plants_out = []
@@ -401,8 +438,8 @@ def build_payload(parsed: dict, radar_data_uri: str = '') -> dict:
             'filter_key': filter_key,
             'ct_econ': ct_e_code,
             't_econ': t_e_code,
-            'ct_econ_zh': ECON_ZH.get(ct_e_code, '常规'),
-            't_econ_zh': ECON_ZH.get(t_e_code, '常规'),
+            'ct_econ_zh': ECON_ZH.get(ct_e_code, '未知'),
+            't_econ_zh': ECON_ZH.get(t_e_code, '未知'),
             'ct_money': _fmt_money(ct_eq),
             't_money': _fmt_money(t_eq),
             'ct_form': ct_form,
@@ -571,17 +608,16 @@ def _load_pil_font(size: int, bold: bool = False):
     from PIL import ImageFont
     sz = max(10, int(round(size)))
     candidates = [
-        'C:/Windows/Fonts/msyhbd.ttc' if bold else 'C:/Windows/Fonts/msyh.ttc',
-        'C:/Windows/Fonts/simhei.ttf',
-        'C:/Windows/Fonts/arialbd.ttf' if bold else 'C:/Windows/Fonts/arial.ttf',
-        '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf' if bold else '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf',
+        'msyhbd.ttc' if bold else 'msyh.ttc',
+        'simhei.ttf',
+        'arialbd.ttf' if bold else 'arial.ttf',
+        'DejaVuSans-Bold.ttf' if bold else 'DejaVuSans.ttf',
     ]
     for fp in candidates:
-        if Path(fp).is_file():
-            try:
-                return ImageFont.truetype(fp, sz)
-            except Exception:
-                continue
+        try:
+            return ImageFont.truetype(fp, sz)
+        except OSError:
+            continue
     return ImageFont.load_default()
 
 
@@ -797,10 +833,16 @@ def export_round_png_pillow(
                     draw.ellipse([tx - int(rr * 0.55), ty - int(rr * 0.65), tx + int(rr * 0.2), ty - int(rr * 0.05)], fill=(255, 255, 255, 85))
                 else:
                     draw.ellipse([gx - rr, gy - rr, gx + rr, gy + rr], fill=(203, 213, 225, 115), outline=(241, 245, 249, 220), width=2)
-            else:
+            elif u.get('k') == 'fire':
                 rr = 24
                 ry = int(rr * (0.62 if is_3d_view else 1.0))
                 draw.ellipse([gx - rr, gy - ry, gx + rr, gy + ry], fill=(239, 68, 68, 120), outline=(251, 146, 60, 235), width=2)
+            elif u.get('k') == 'flash':
+                rr = 20
+                draw.ellipse([tx - rr, ty - rr, tx + rr, ty + rr], fill=(250, 204, 21, 100), outline=(254, 240, 138, 240), width=3)
+            elif u.get('k') == 'he':
+                rr = 18
+                draw.ellipse([gx - rr, gy - rr, gx + rr, gy + rr], fill=(239, 68, 68, 115), outline=(248, 113, 113, 245), width=2)
 
     # 3. First kill line + crimson X
     fk = r.get('first_kill')
@@ -986,6 +1028,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
   .pill-btn.active { background: #2563eb; border-color: #3b82f6; color: #fff; font-weight: 700; }
   .pill-btn.active[data-filter="pistol"] { background: var(--pistol); border-color: var(--pistol); }
   .pill-btn.active[data-filter="eco"]    { background: var(--eco); border-color: var(--eco); }
+  .pill-btn.active[data-filter="half"]   { background: #d97706; border-color: #f59e0b; color: #111; }
   .pill-btn.active[data-filter="force"]  { background: var(--force); border-color: var(--force); color: #111; }
   .pill-btn.active[data-filter="full"]   { background: var(--full); border-color: var(--full); color: #052e16; }
   .pill-btn.active[data-theme="tactical"] { background: #0284c7; border-color: #38bdf8; }
@@ -1071,7 +1114,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
   <div class="topbar-inner">
     <div class="head-row">
       <div class="title-block">
-        <h1 id="pageTitle">CS2 全地图真 3D 回合彩色站位图 v1.4</h1>
+        <h1 id="pageTitle">CS2BZ AI Scout V2.0</h1>
         <div class="title-sub" id="pageSub"></div>
       </div>
       <div class="legend">
@@ -1079,7 +1122,10 @@ HTML_TEMPLATE = """<!DOCTYPE html>
         <span class="leg-item"><span class="dot" style="background:#fb923c"></span>T</span>
         <span class="leg-item"><span class="dot" style="background:#facc15;border:2px solid #fff"></span>AWP</span>
         <span class="leg-item"><span class="dot" style="background:#ef4444"></span>C4/首杀</span>
-        <span class="radar-status" id="radarStatus">3D 建筑模型已就绪（拖拽可 360° 旋转）</span>
+        <span class="leg-item"><span class="dot" style="background:#cbd5e1"></span>烟</span>
+        <span class="leg-item"><span class="dot" style="background:#facc15"></span>闪</span>
+        <span class="leg-item"><span class="dot" style="background:#ef4444"></span>火/HE</span>
+        <span class="radar-status" id="radarStatus">战术示意模型已就绪（非游戏原始地图网格）</span>
         <label class="upload-btn">导入本地雷达图<input type="file" id="localRadarInput" accept="image/*" style="display:none" /></label>
       </div>
     </div>
@@ -1114,6 +1160,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
         <button class="pill-btn" data-filter="pistol">手枪局</button>
         <button class="pill-btn" data-filter="eco">Eco局</button>
         <button class="pill-btn" data-filter="force">强起局</button>
+        <button class="pill-btn" data-filter="half">半起局</button>
         <button class="pill-btn" data-filter="full">长枪局</button>
       </div>
       <div class="ctrl-group" id="halfFilters">
@@ -1142,7 +1189,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
         <label class="toggle-lbl"><input type="checkbox" id="optNames" checked /> 名字</label>
         <label class="toggle-lbl"><input type="checkbox" id="optTrails" checked /> 轨迹</label>
         <label class="toggle-lbl"><input type="checkbox" id="optKill" checked /> 首杀</label>
-        <label class="toggle-lbl"><input type="checkbox" id="optUtil" /> 烟火</label>
+        <label class="toggle-lbl"><input type="checkbox" id="optUtil" /> 道具事件</label>
       </div>
     </div>
   </div>
@@ -1199,13 +1246,13 @@ document.getElementById('pageSub').textContent = DATA.team1 + ' vs ' + DATA.team
 
 // Update filter pill counts
 (function initFilterCounts() {
-  var counts = { all: 0, pistol: 0, eco: 0, force: 0, full: 0 };
+  var counts = { all: 0, pistol: 0, eco: 0, force: 0, half: 0, full: 0 };
   for (var i = 0; i < DATA.rounds.length; i++) {
     counts.all++;
     var k = DATA.rounds[i].filter_key;
     if (counts[k] !== undefined) counts[k]++;
   }
-  var labels = { all: '全部', pistol: '手枪局', eco: 'Eco局', force: '强起局', full: '长枪局' };
+  var labels = { all: '全部', pistol: '手枪局', eco: 'Eco局', force: '强起局', half: '半起局', full: '长枪局' };
   document.querySelectorAll('#typeFilters .pill-btn').forEach(function(btn) {
     var f = btn.getAttribute('data-filter');
     btn.textContent = labels[f] + ' (' + (counts[f] || 0) + ')';
@@ -1691,10 +1738,18 @@ function drawRoundCanvas(canvas, r, targetSec, pixelSize) {
         ctx.beginPath(); ctx.arc(usp[2], usp[3], ur, 0, Math.PI * 2);
         ctx.fillStyle = 'rgba(203,213,225,0.48)'; ctx.fill();
         ctx.strokeStyle = 'rgba(241,245,249,0.88)'; ctx.lineWidth = 1.6; ctx.stroke();
-      } else {
+      } else if (u.k === 'fire') {
         ctx.beginPath(); ctx.ellipse(usp[0], usp[1], ur, ur * (is3D ? 0.6 : 1), 0, 0, Math.PI * 2);
         ctx.fillStyle = 'rgba(239,68,68,0.45)'; ctx.fill();
         ctx.strokeStyle = 'rgba(251,146,60,0.9)'; ctx.lineWidth = 1.6; ctx.stroke();
+      } else if (u.k === 'flash') {
+        ctx.beginPath(); ctx.arc(usp[2], usp[3], ur * 0.8, 0, Math.PI * 2);
+        ctx.fillStyle = 'rgba(250,204,21,0.38)'; ctx.fill();
+        ctx.strokeStyle = 'rgba(254,240,138,0.95)'; ctx.lineWidth = 2; ctx.stroke();
+      } else if (u.k === 'he') {
+        ctx.beginPath(); ctx.arc(usp[0], usp[1], ur * 0.72, 0, Math.PI * 2);
+        ctx.fillStyle = 'rgba(239,68,68,0.42)'; ctx.fill();
+        ctx.strokeStyle = 'rgba(248,113,113,0.95)'; ctx.lineWidth = 2; ctx.stroke();
       }
       ctx.restore();
     }
@@ -1931,7 +1986,7 @@ document.getElementById('localRadarInput').onchange = function(e) {
     im.onload = function() {
       state.radarImg = im; state.radarLoaded = true;
       var st = document.getElementById('radarStatus');
-      st.textContent = '已加载本地雷达图（3D融合/2D可用）'; st.classList.add('ok');
+      st.textContent = '已加载本地雷达图（请确认与本地图坐标匹配）'; st.classList.add('ok');
       renderGrid();
       if (state.modalRound && document.getElementById('modalBg').classList.contains('open')) renderModal();
     };
@@ -1977,13 +2032,22 @@ def generate_html_report(parsed: dict, output_html: str | Path, progress=lambda 
     cache_dir = Path(__file__).resolve().parent / 'radar_cache'
 
     if radar_path is None:
-        radar_path = ensure_radar_file(parsed.get('map_name', ''), cache_dir, progress)
+        map_name = parsed.get('map_name', '')
+        radar_path = licensed_radar_path(map_name) or get_cached_radar_path(map_name, cache_dir)
     radar_uri = radar_file_to_data_uri(radar_path)
     payload = build_payload(parsed, radar_uri)
 
-    title = html.escape(f"CS2 真 3D 回合彩色站位图 v1.4 - {payload['map_zh']} ({payload['demo_file']})")
+    title = html.escape(
+        f"CS2BZ AI Scout V2.0 - 战术示意回合图 - {payload['map_zh']} ({payload['demo_file']})"
+    )
     data_json = json.dumps(payload, ensure_ascii=False, allow_nan=False).replace('</', '<\\/')
     html_text = HTML_TEMPLATE.replace('__TITLE__', title).replace('__DATA_JSON__', data_json)
 
+    if is_licensed_radar(radar_path):
+        html_text = html_text.replace(
+            '<span class="radar-status" id="radarStatus">',
+            f'<span>{LICENSED_RADAR_CREDIT}</span> <span class="radar-status" id="radarStatus">',
+            1,
+        ).replace('3D 模型 + 官方雷达已就绪', '3D 模型 + 战术底图已就绪')
     out_path.write_text(html_text, encoding='utf-8')
     return out_path

@@ -3,6 +3,8 @@ from __future__ import annotations
 from collections import Counter, defaultdict
 from math import hypot
 
+from scout_analytics import build_team_round_evidence, summarize_team_evidence
+
 
 def _ct_formation_snapshot(r: dict) -> dict | None:
     """Capture CT opening setup at +15s (fallback +10s/+20s) as '2A-1Mid-2B'."""
@@ -125,8 +127,9 @@ def _build_single_team_stats(team_info: dict, rounds: list[dict], team_id: str, 
     t_plant_sites = Counter()
     t_pistol_list = []
     t_eco_force_list = []
-    t_rotates = 0
-    t_committed_plants = 0
+    t_opening_plant_mismatches = 0
+    t_opening_plant_comparisons = 0
+    t_opening_plant_mismatch_rounds = []
     t_lurkers = Counter()
     t_entry_players = Counter()
     t_round_details = []
@@ -142,9 +145,9 @@ def _build_single_team_stats(team_info: dict, rounds: list[dict], team_id: str, 
 
         rotated = False
         if direction in ('A', 'B') and plants:
-            t_committed_plants += 1
+            t_opening_plant_comparisons += 1
             if plants[0] != direction:
-                t_rotates += 1
+                t_opening_plant_mismatches += 1
                 rotated = True
 
         lurker = _detect_lurker(r)
@@ -167,11 +170,13 @@ def _build_single_team_stats(team_info: dict, rounds: list[dict], team_id: str, 
             'direction_sec': dir_sec,
             'direction_players': dir_cnt,
             'plants': plants,
-            'rotated': rotated,
+            'opening_plant_mismatch': rotated,
             'lurker': lurker,
             'n_utilities': len(r['utility']),
         }
         t_round_details.append(detail)
+        if rotated:
+            t_opening_plant_mismatch_rounds.append(f"{demo_file} R{r['round']}")
         if r['is_pistol']:
             t_pistol_list.append(detail)
         if econ in ('eco', 'force'):
@@ -210,7 +215,11 @@ def _build_single_team_stats(team_info: dict, rounds: list[dict], team_id: str, 
             'rounds_played': len(t_rounds),
             'opening_bias': dict(t_opening_bias.most_common()),
             'plant_sites': dict(t_plant_sites.most_common()),
-            'rotate_from_opening': {'rotates': t_rotates, 'compared_rounds': t_committed_plants},
+            'opening_plant_mismatch': {
+                'count': t_opening_plant_mismatches,
+                'samples': t_opening_plant_comparisons,
+                'rounds': t_opening_plant_mismatch_rounds,
+            },
             'lurkers': dict(t_lurkers.most_common(5)),
             'entry_players': dict(t_entry_players.most_common(5)),
             'pistols': t_pistol_list,
@@ -224,13 +233,20 @@ def build_match_report(parsed: dict) -> dict:
     """Build separated Team 1 and Team 2 scouting profiles for a single demo."""
     teams_out = {}
     for tid in ('team_1', 'team_2'):
-        teams_out[tid] = _build_single_team_stats(
+        profile = _build_single_team_stats(
             parsed['teams'][tid],
             parsed['rounds'],
             tid,
             parsed['map_name'],
             parsed['demo_file'],
         )
+        profile['evidence_rounds'] = build_team_round_evidence(parsed, tid)
+        profile['analytics'] = summarize_team_evidence(profile['evidence_rounds'])
+        profile['unassigned_rounds'] = sum(
+            1 for r in parsed['rounds']
+            if r.get('ct_team_id') is None or r.get('t_team_id') is None
+        )
+        teams_out[tid] = profile
     return {
         'demo_file': parsed['demo_file'],
         'map_name': parsed['map_name'],
@@ -265,8 +281,9 @@ def aggregate_team_profiles(profiles: list[dict]) -> dict:
 
     t_opening = Counter()
     t_plants = Counter()
-    t_rotates = 0
-    t_compared = 0
+    t_opening_plant_mismatches = 0
+    t_opening_plant_comparisons = 0
+    t_opening_plant_mismatch_rounds = []
     t_lurkers = Counter()
     t_entries = Counter()
     t_pistols = []
@@ -292,8 +309,10 @@ def aggregate_team_profiles(profiles: list[dict]) -> dict:
         t = p['t']
         t_opening.update(t['opening_bias'])
         t_plants.update(t['plant_sites'])
-        t_rotates += t['rotate_from_opening']['rotates']
-        t_compared += t['rotate_from_opening']['compared_rounds']
+        mismatch = p.get('t', {}).get('opening_plant_mismatch', {})
+        t_opening_plant_mismatches += mismatch.get('count', 0)
+        t_opening_plant_comparisons += mismatch.get('samples', 0)
+        t_opening_plant_mismatch_rounds.extend(mismatch.get('rounds', []))
         t_lurkers.update(t['lurkers'])
         t_entries.update(t['entry_players'])
         t_pistols.extend(t['pistols'])
@@ -307,12 +326,14 @@ def aggregate_team_profiles(profiles: list[dict]) -> dict:
             tz, tn = zc.most_common(1)[0]
             anchors[pname] = {'primary_zone': tz, 'pct': round(100 * tn / tot), 'counts': dict(zc), 'samples': tot}
 
-    return {
+    aggregated = {
         'team_id': base['team_id'],
         'team_name': base['team_name'],
         'steamids': sorted(steamids),
         'players': players,
         'map_name': ', '.join(f'{m}×{c}' for m, c in maps.most_common()),
+        'map_key': next(iter(maps)) if len(maps) == 1 else None,
+        'match_teams': {p['demos_included'][0]: p['team_id'] for p in profiles},
         'demos_included': demos,
         'ct': {
             'rounds_played': len(ct_rounds),
@@ -328,7 +349,11 @@ def aggregate_team_profiles(profiles: list[dict]) -> dict:
             'rounds_played': len(t_rounds),
             'opening_bias': dict(t_opening.most_common()),
             'plant_sites': dict(t_plants.most_common()),
-            'rotate_from_opening': {'rotates': t_rotates, 'compared_rounds': t_compared},
+            'opening_plant_mismatch': {
+                'count': t_opening_plant_mismatches,
+                'samples': t_opening_plant_comparisons,
+                'rounds': t_opening_plant_mismatch_rounds,
+            },
             'lurkers': dict(t_lurkers.most_common(6)),
             'entry_players': dict(t_entries.most_common(6)),
             'pistols': t_pistols,
@@ -336,6 +361,17 @@ def aggregate_team_profiles(profiles: list[dict]) -> dict:
             'rounds': t_rounds,
         },
     }
+    evidence_rounds = [
+        row
+        for profile in profiles
+        for row in profile.get('evidence_rounds', [])
+    ]
+    aggregated['evidence_rounds'] = evidence_rounds
+    aggregated['analytics'] = summarize_team_evidence(evidence_rounds)
+    aggregated['unassigned_rounds'] = sum(
+        profile.get('unassigned_rounds', 0) for profile in profiles
+    )
+    return aggregated
 
 
 def auto_group_team_across_matches(match_reports: list[dict]) -> list[dict]:
@@ -347,19 +383,32 @@ def auto_group_team_across_matches(match_reports: list[dict]) -> list[dict]:
             pids = set(prof['steamids'])
             matched = None
             best_overlap = 0
+            tied = False
             for cl in clusters:
+                if any(old['demos_included'][0] == prof['demos_included'][0] for old in cl['profiles']):
+                    continue
                 ov = len(pids & cl['steamids'])
                 if ov >= 2 and ov > best_overlap:
                     best_overlap = ov
                     matched = cl
-            if matched:
+                    tied = False
+                elif ov >= 2 and ov == best_overlap:
+                    tied = True
+            if matched and not tied:
                 matched['steamids'].update(pids)
                 matched['profiles'].append(prof)
             else:
                 clusters.append({'steamids': set(pids), 'profiles': [prof]})
 
     clusters.sort(key=lambda c: len(c['profiles']), reverse=True)
-    return [aggregate_team_profiles(c['profiles']) for c in clusters]
+    grouped_profiles = []
+    for cluster in clusters:
+        by_map = defaultdict(list)
+        for profile in cluster['profiles']:
+            by_map[profile['map_name']].append(profile)
+        for map_profiles in by_map.values():
+            grouped_profiles.append(aggregate_team_profiles(map_profiles))
+    return grouped_profiles
 
 
 def _pct_list(counter_dict: dict, total: int, limit: int = 5) -> str:
@@ -428,11 +477,12 @@ def render_team_markdown(profile: dict, lang: str = 'en') -> str:
         f"- **{'Actual Plant Sites' if en else '实际下包分布'}**: {_pct_list(t['plant_sites'], sum(t['plant_sites'].values()))}",
     ]
 
-    rot = t['rotate_from_opening']
-    if rot['compared_rounds'] > 0:
-        rot_pct = round(100 * rot['rotates'] / rot['compared_rounds'])
+    mismatch = t.get('opening_plant_mismatch', {})
+    if mismatch.get('samples', 0) > 0:
         lines.append(
-            f"- **{'Fake / Late-Rotate Rate' if en else '假打/后期转点率'}**: {rot['rotates']}/{rot['compared_rounds']} ({rot_pct}%)"
+            f"- **{'Opening direction / plant-site mismatch (not proof of a fake)' if en else '开局方向与下包点不一致（不是假打证据）'}**: "
+            f"{mismatch['count']}/{mismatch['samples']} — "
+            + ', '.join(mismatch.get('rounds', [])[:10])
         )
 
     if t['pistols']:
@@ -457,7 +507,7 @@ def render_team_markdown(profile: dict, lang: str = 'en') -> str:
         )
     if t['lurkers']:
         lines.append(
-            f"- **{'Detected Lurkers (Isolated >=1400u @ +30s)' if en else '自由人倾向（+30 秒远离大部队）'}**: "
+            f"- **{'Large-spacing candidates (nearest teammate >=1400u @ +30s)' if en else '大间距候选（+30 秒最近队友距离 >=1400u）'}**: "
             + ', '.join(f'{k} ({v} rds)' for k, v in t['lurkers'].items())
         )
 
@@ -473,8 +523,11 @@ def render_team_markdown(profile: dict, lang: str = 'en') -> str:
     lines.append(f"\n### T ({len(t['rounds'])} rds)")
     for r in t['rounds']:
         pl = ','.join(r['plants']) if r['plants'] else '-'
-        rot_tag = ' [ROTATE]' if r['rotated'] else ''
-        lurk_tag = f" | Lurk: {r['lurker']}" if r['lurker'] else ''
+        rot_tag = ' [OPENING/PLANT MISMATCH]' if r.get('opening_plant_mismatch') else ''
+        lurk_tag = (
+            f" | {'Spacing candidate' if en else '大间距候选'}: {r['lurker']}"
+            if r['lurker'] else ''
+        )
         lines.append(
             f"- [{r['demo']}] R{r['round']} ({r['economy']}): Open `{r['direction']}` (+{r['direction_sec'] or '?'}s) → Plant `{pl}`{rot_tag}{lurk_tag}"
         )

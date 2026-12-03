@@ -20,18 +20,21 @@ def normalize_map_name(raw: str | None) -> str:
 MAP_ZONES: dict[str, dict[str, str]] = {
     'de_mirage': {
         'bombsitea': 'A', 'palace': 'A', 'palacealley': 'A', 'palaceinterior': 'A',
-        'aramp': 'A', 'ramp': 'A', 'tetris': 'A', 'stairs': 'A', 'jungle': 'A',
+        'aramp': 'A', 'ramp': 'A', 'tetris': 'A', 'stairs': 'A', 'astairs': 'A', 'jungle': 'A',
         'ticket': 'A', 'ticketbooth': 'A', 'scaffolding': 'A', 'balcony': 'A',
         'triple': 'A', 'firebox': 'A', 'sandwich': 'A', 'underbalcony': 'A',
-        'ashort': 'A', 'amain': 'A', 'defaulta': 'A', 'ctstairs': 'A',
+        'ashort': 'A', 'amain': 'A', 'defaulta': 'A', 'default': 'A',
+        'ctstairs': 'A', 'a': 'A', 'sitea': 'A', 'asite': 'A',
         'middle': 'Mid', 'mid': 'Mid', 'topofmid': 'Mid', 'topmid': 'Mid',
         'catwalk': 'Mid', 'short': 'Mid', 'window': 'Mid', 'snipersnest': 'Mid',
         'snipernest': 'Mid', 'underpass': 'Mid', 'connector': 'Mid', 'ladder': 'Mid',
         'ladderroom': 'Mid', 'chair': 'Mid', 'boxes': 'Mid', 'tramp': 'Mid',
+        'midbox': 'Mid', 'xbox': 'Mid', 'middoors': 'Mid', 'tv': 'Mid',
         'bombsiteb': 'B', 'apartments': 'B', 'bapps': 'B', 'bshort': 'B',
         'market': 'B', 'kitchen': 'B', 'shop': 'B', 'backalley': 'B', 'talley': 'B',
         'truck': 'B', 'van': 'B', 'bench': 'B', 'balley': 'B', 'house': 'B',
         'sidealley': 'B', 'bmain': 'B', 'edward': 'B', 'forest': 'B',
+        'backsite': 'B', 'bsite': 'B', 'defaultb': 'B', 'b': 'B',
         'tspawn': 'Spawn', 'ctspawn': 'Spawn', 'spawn': 'Spawn',
     },
     'de_inferno': {
@@ -155,21 +158,22 @@ def classify_place(map_name: str | None, place_name: str | None) -> str:
     if table:
         if norm_place in table:
             return table[norm_place]
-        for k, zone in table.items():
-            if len(k) >= 4 and (k in norm_place or norm_place in k):
-                return zone
+        candidates = [
+            (len(k), zone)
+            for k, zone in table.items()
+            if len(k) >= 4 and (k in norm_place or norm_place in k)
+        ]
+        if candidates:
+            best_len = max(length for length, _ in candidates)
+            best_zones = {zone for length, zone in candidates if length == best_len}
+            if len(best_zones) == 1:
+                return best_zones.pop()
 
     if 'spawn' in norm_place:
         return 'Spawn'
     if 'bombsitea' in norm_place or norm_place in ('asite', 'a', 'sitea'):
         return 'A'
     if 'bombsiteb' in norm_place or norm_place in ('bsite', 'b', 'siteb'):
-        return 'B'
-    if any(k in norm_place for k in ('middle', 'mid', 'connector', 'underpass', 'window', 'outside')):
-        return 'Mid'
-    if any(k in norm_place for k in ('along', 'ashort', 'amain', 'aramp', 'palace')):
-        return 'A'
-    if any(k in norm_place for k in ('blong', 'bshort', 'bmain', 'bramp', 'btunnel', 'banana', 'monster')):
         return 'B'
     return 'Unknown'
 

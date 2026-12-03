@@ -1006,16 +1006,15 @@ def _load_font(size: int, bold: bool = False):
     from PIL import ImageFont
     sz = max(10, int(size))
     cands = (
-        ['C:/Windows/Fonts/msyhbd.ttc', 'C:/Windows/Fonts/simhei.ttf', '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf']
+        ['msyhbd.ttc', 'simhei.ttf', 'DejaVuSans-Bold.ttf']
         if bold else
-        ['C:/Windows/Fonts/msyh.ttc', 'C:/Windows/Fonts/simhei.ttf', '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf']
+        ['msyh.ttc', 'simhei.ttf', 'DejaVuSans.ttf']
     )
     for fp in cands:
-        if Path(fp).is_file():
-            try:
-                return ImageFont.truetype(fp, sz)
-            except Exception:
-                pass
+        try:
+            return ImageFont.truetype(fp, sz)
+        except OSError:
+            continue
     return ImageFont.load_default()
 
 

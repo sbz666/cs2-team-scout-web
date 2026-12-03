@@ -1,0 +1,1183 @@
+<!doctype html><html lang="zh"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>CS2BZ · AI Scout V3.1</title>
+<style>
+:root{color-scheme:dark;--ink:#f3f0eb;--muted:#b3b6bb;--line:#394047;--gold:#ffc170;--panel:#191d21}*{box-sizing:border-box}body{background:#101215;color:var(--ink);font:17px/1.7 system-ui,"Microsoft YaHei",sans-serif;margin:0 auto;padding:clamp(12px,3vw,32px);max-width:1260px;overflow-wrap:anywhere}button,select{font:inherit;color:inherit;background:#20252a;border:1px solid var(--line);border-radius:7px;padding:7px 13px;cursor:pointer}button:hover,button:focus-visible{border-color:var(--gold)}button[aria-pressed=true]{background:#34291e;border-color:#ce904b;color:#ffcb88}header,.row,nav,.chips,#filters{display:flex;align-items:center;flex-wrap:wrap;gap:9px}header{justify-content:space-between}header small,.meta{color:var(--muted);font-size:14px;letter-spacing:.025em}h1{font-size:clamp(28px,4vw,42px);line-height:1.2;margin:3px 0}h2{font-size:27px;margin:6px 0 12px}h3{font-size:20px;margin:0 0 8px}p{margin:8px 0 15px}small,label,summary{font-size:14px;color:var(--muted)}.teams,.deck{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}.teams{margin:18px 0}.team{padding:16px 20px;text-align:left;display:grid;grid-template-columns:1fr auto;align-items:center;gap:2px 12px}.team b{font-size:clamp(21px,3vw,32px);line-height:1.2}.team strong{font-size:48px;line-height:1.1}.team small{grid-column:1/-1;white-space:normal}.deck article,.story{padding:18px 20px;background:var(--panel);border:1px solid #2d3338;border-radius:10px}.story{margin:12px 0}.deck{margin:14px 0}.deck article:only-child{grid-column:1/-1}.deck article p:last-child{margin-bottom:0}nav{margin:4px 0 16px;border-bottom:1px solid var(--line);padding-bottom:14px}nav button{border-color:transparent;background:transparent;font-weight:650}.chips button,.rounds button{font-size:14px;padding:3px 9px}.rounds{display:flex;gap:6px;flex-wrap:wrap;margin:12px 0}#filters{margin-bottom:14px}details{margin:10px 0}summary{cursor:pointer;color:var(--gold)}.legend{display:inline-block;background:linear-gradient(90deg,#3187ff,#37cc87,#f5e04f,#ffa139,#ff493a);width:140px;height:9px}canvas{display:block;width:min(100%,730px);height:auto;margin:14px auto;border:1px solid var(--line);border-radius:8px}.events{max-height:360px;overflow:auto}.events button{display:block;width:100%;text-align:left;margin-bottom:4px}.row input[type=range]{flex:1;min-width:110px}.player{display:grid;text-align:left;padding:10px 16px}.player strong{font-size:19px}.players{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}.mapframe{width:100%;height:clamp(320px,65vh,760px);border:none;background:#101215}.facts{border-left:3px solid #ae7b42;padding:4px 14px}#status{color:var(--gold)}@media(max-width:680px){.deck{grid-template-columns:1fr}.teams{gap:7px}.team{padding:10px}.team strong{font-size:32px}.team b{font-size:18px}nav button{padding:5px 7px}}
+</style><header><div><small>CS2BZ · AI SCOUT V3.1</small><h1 id="map"></h1></div><button id="language"></button></header><div class="meta" id="summary"></div><div id="teams" class="teams"></div><nav id="nav"></nav><div id="filters"></div><main id="content"></main><p role="status" id="status"></p><script>
+/*
+MIT License
+
+Copyright (c) 2026 OpenReplay contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+Third-party dependencies have their own licenses. Valve map assets are NOT
+included in this distribution and are NOT covered by this license.
+
+*/
+'use strict';
+const data = /*MATCH_DATA*/null;
+const $ = id => document.getElementById(id);
+const el = (tag, txt, parent) => {
+  const node = document.createElement(tag);
+  if (txt != null) node.textContent = txt;
+  if (parent) parent.append(node);
+  return node
+};
+
+function button(parent, title, fn, active = false) {
+  const b = el('button', title, parent);
+  b.onclick = fn;
+  b.setAttribute('aria-pressed', String(active));
+  return b
+}
+
+function select(parent, title, options, current, change) {
+  const label = el('label', title + ' ', parent),
+    s = el('select', null, label);
+  for (const [v, t] of options) s.add(new Option(t, v));
+  s.value = current;
+  s.onchange = () => change(s.value);
+  return s
+}
+let lang = document.documentElement.lang === 'en' ? 'en' : 'zh',
+  team = Object.keys(data.teams)[0],
+  player = '',
+  side = '',
+  buy = '',
+  result = '',
+  tab = 0,
+  round = 0,
+  time = 0,
+  timer = 0,
+  epoch = 0,
+  speed = 1,
+  trail = true,
+  names = true,
+  utility = true,
+  zoom = 1,
+  ownOnly = false,
+  heat = 'activity',
+  range = '';
+const tr = (zh, en) => lang === 'zh' ? zh : en;
+
+function name(id) {
+  const n = data.teams[id]?.name;
+  if (!n) return tr('未知队伍', 'Unknown team');
+  const m = n.match(/^Team ([AB]) \(/);
+  return m ? tr('战队 ' + m[1], 'Team ' + m[1]) : n
+}
+const sideOf = r => r.CT === team ? 'CT' : r.T === team ? 'T' : '';
+const refs = rows => rows.map(r => 'R' + r.n).join(', ');
+const players = () => Object.entries(data.teams[team]?.players || {});
+const who = i => data.roster[i]?.[1] || '?';
+const stop = () => {
+  clearInterval(timer);
+  timer = 0
+};
+
+function filtered() {
+  return data.rounds.filter(r => {
+    let s = sideOf(r);
+    return s && (!side || s === side) && (!buy || r.buy[s] === buy) && (!range || range.split(',').includes(
+      String(r
+        .n))) && (!result || (result === 'W' ? r.winner === team : r.winner && r.winner !== team))
+  })
+}
+async function frames(r) {
+  const bytes = Uint8Array.from(atob(r.frames), c => c.charCodeAt(0));
+  return JSON.parse(await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip')))
+    .text())
+}
+
+function frameAt(stream, seconds) {
+  let lo = 0,
+    hi = stream.length;
+  while (lo < hi) {
+    const mid = Math.floor((lo + hi) / 2);
+    if (stream[mid][0] <= seconds) lo = mid + 1;
+    else hi = mid
+  }
+  const previous = stream[lo - 1];
+  return previous && seconds - previous[0] < 1 ? previous : null;
+}
+
+function fail(e) {
+  $('status').textContent = tr('读取回放失败：', 'Replay load failed: ') + e.message
+}
+const isUtility = k => /detonate|startburn/.test(k);
+const radar = new Image();
+radar.src = data.radar;
+
+function canvas(parent) {
+  if (!data.radar || !data.cfg) {
+    el('p', tr('当前地图缺少已核实的底图或楼层校准。可继续查看回合证据。',
+      'No matched radar image and calibration. Round evidence remains available below.'), parent);
+    return null
+  }
+  if (data.licensed_radar) {
+    const note = el('p', tr('自绘战术底图 · ', 'Illustrated tactical map · '), parent);
+    note.className = 'meta';
+    const credit = el('a', 'Minimaps by setpos.gg', note);
+    credit.href = 'https://setpos.gg';
+    credit.target = '_blank';
+    credit.rel = 'noopener noreferrer';
+    note.append(' · ');
+    const license = el('a', 'CC BY 4.0', note);
+    license.href = 'https://creativecommons.org/licenses/by/4.0/';
+    license.target = '_blank';
+    license.rel = 'noopener noreferrer';
+  }
+  const c = el('canvas', null, parent);
+  c.width = c.height = 1024;
+  return c
+}
+
+function uv(x, y) {
+  return [(x - data.cfg.pos_x) / data.cfg.scale, (data.cfg.pos_y - y) / data.cfg.scale]
+}
+
+function background(c) {
+  const g = c.getContext('2d');
+  g.clearRect(0, 0, 1024, 1024);
+  g.drawImage(radar, 0, 0, 1024, 1024);
+  return g
+}
+
+function matchPlayer(p, s) {
+  return p[1] === s && (!player || data.roster[p[0]][0] === player)
+}
+async function showHeat(c, rows, version) {
+  const opts = [
+    ['activity', tr('活动时长', 'Active time')],
+    ['opening', tr('开局 0–20s', 'Opening 0–20s')],
+    ['mid', tr('中期 20–45s', 'Mid 20–45s')],
+    ['post', tr('下包后', 'Post-plant')],
+    ['kill', tr('击杀位置', 'Kill positions')],
+    ['death', tr('死亡位置', 'Death positions')],
+    ['utility', tr('道具落点', 'Utility detonations')],
+    ['throw', tr('道具投掷', 'Utility throws')],
+    ['opening_duel', tr('首次伤害位置', 'First damage locations')]
+  ];
+  select(c, tr('指标', 'Metric'), opts, heat, v => {
+    heat = v;
+    render()
+  });
+  const cv = canvas(c),
+    cells = new Map(),
+    places = new Map(),
+    coverage = new Set(),
+    examples = new Map();
+  let n = 0;
+
+  function add(x, y) {
+    if (!data.cfg) return;
+    const [u, v] = uv(x, y);
+    if (u < 0 || v < 0 || u >= 1024 || v >= 1024) return;
+    const key = Math.floor(u / 24) + ',' + Math.floor(v / 24);
+    cells.set(key, (cells.get(key) || 0) + 1)
+  }
+  for (const r of rows) {
+    const stream = await frames(r);
+    if (version !== epoch) return;
+    const s = sideOf(r),
+      pl = r.events.find(e => e.kind === 'bomb_planted')?.time;
+    for (let i = 0; i + 1 < stream.length; i++) {
+      const [sec, ps] = stream[i], [next, after] = stream[i + 1];
+      if (next - sec !== 1 || heat === 'opening' && sec >= 20 || heat === 'mid' && (sec < 20 || sec >= 45) ||
+        heat ===
+        'post' && (pl == null || sec < pl)) continue;
+      for (const p of ps) {
+        if (!matchPlayer(p, s) || !after.some(q => q[0] === p[0] && q[1] === s)) continue;
+        if (['kill', 'death', 'utility', 'throw', 'opening_duel'].includes(heat)) continue;
+        n++;
+        coverage.add(r.n);
+        add(p[2], p[3]);
+        const k = p[5] || '?';
+        if (!places.has(k)) places.set(k, {
+          n: 0,
+          rs: new Set()
+        });
+        const place = places.get(k);
+        place.n++;
+        place.rs.add(r.n);
+        if (!examples.has(k)) examples.set(k, 'R' + r.n + ' +' + sec + 's (' + p[2] + ', ' + p[3] + ')')
+      }
+    }
+    if (['kill', 'death', 'utility', 'throw', 'opening_duel'].includes(heat)) {
+      for (const e of r.events) {
+        if (!(heat === 'utility' ? isUtility(e.kind) : heat === 'throw' ? e.kind === 'grenade_thrown' : heat ===
+            'opening_duel' ? e === r.events.find(x => x.kind === 'damage') : e.kind === heat) || !e.xy || !(e
+            .pid in
+            data.teams[team].players) || player && player !== e.pid) continue;
+        n++;
+        add(...e.xy);
+        coverage.add(r.n)
+      }
+    }
+  }
+  if (cv) {
+    await radar.decode();
+    if (version !== epoch) return;
+    const g = background(cv),
+      max = Math.max(1, ...cells.values());
+    for (const [k, v] of cells) {
+      const [x, y] = k.split(',').map(Number), ratio = max === 1 ? 1 : Math.log(v) / Math.log(max);
+      g.fillStyle = 'hsla(' + ((1 - ratio) * 218) + ',95%,55%,.74)';
+      g.fillRect(x * 24, y * 24, 24, 24)
+    }
+  }
+  el('span', tr('低 ', 'Low '), c);
+  el('span', '', c).className = 'legend';
+  el('span', tr(' 高', ' High'), c);
+  el('p', (player ? data.teams[team].players[player] : name(team)) + ' · n=' + n + ' · ' + tr('覆盖回合 ',
+    'Round coverage ') + coverage.size + '/' + rows.length, c);
+  el('small', tr('活动量按相邻两次存活采样间的 1 玩家秒累计，归于起点。事件图按次数计数。颜色按当前图内对数频率。',
+    'Activity counts one player-second between consecutive live samples, assigned to the start. Event maps count events. Colors use within-map log frequency.'
+  ), c);
+  if (!places.size) return;
+  const details = el('details', null, c);
+  el('summary', tr('点位时长与采样依据', 'Dwell time and supporting samples'), details);
+  for (const [k, v] of [...places].sort((a, b) => b[1].n - a[1].n)) {
+    const p = el('p', place(k) + ' · ' + v.n + tr(' 秒', ' seconds') + ' (' + pct(v.n, n) + ') · ' + examples.get(
+      k), details);
+    for (const number of v.rs) button(p, 'R' + number, () => openRound(number));
+  }
+}
+async function showReplay(c, r, version) {
+  const stream = await frames(r);
+  if (version !== epoch) return;
+  const cv = canvas(c),
+    controls = el('div', null, c);
+  controls.className = 'row';
+  let clock;
+
+  function draw() {
+    if (!cv) return;
+    const g = background(cv);
+    g.save();
+    g.translate(512, 512);
+    g.scale(zoom, zoom);
+    g.translate(-512, -512);
+    if (zoom !== 1) g.drawImage(radar, 0, 0, 1024, 1024);
+    const frame = frameAt(stream, time);
+    const paths = new Map();
+    if (trail) {
+      for (const [sec, ps] of stream) {
+        if (sec > time) break;
+        for (const p of ps) {
+          if ((ownOnly && r[p[1]] !== team) || (player && data.roster[p[0]][0] !== player)) continue;
+          const last = paths.get(p[0]),
+            pos = uv(p[2], p[3]);
+          if (last && sec - last.sec === 1) {
+            g.strokeStyle = p[1] === 'CT' ? '#6fcaff88' : '#ffaf4388';
+            g.lineWidth = 2;
+            g.beginPath();
+            g.moveTo(...last.pos);
+            g.lineTo(...pos);
+            g.stroke()
+          }
+          paths.set(p[0], {
+            sec,
+            pos
+          })
+        }
+      }
+    }
+    for (const p of frame?.[1] || []) {
+      if ((ownOnly && r[p[1]] !== team) || (player && data.roster[p[0]][0] !== player)) continue;
+      if (r.events.some(e => e.kind === 'death' && e.pid === data.roster[p[0]][0] && e.time >= frame[0] && e
+          .time <=
+          time)) continue;
+      const [x, y] = uv(p[2], p[3]);
+      g.fillStyle = p[1] === 'CT' ? '#4fbdfd' : '#ffae40';
+      g.beginPath();
+      g.arc(x, y, 8, 0, 7);
+      g.fill();
+      if (Number.isFinite(p[8])) {
+        const a = -p[8] * Math.PI / 180;
+        g.strokeStyle = '#fff';
+        g.beginPath();
+        g.moveTo(x, y);
+        g.lineTo(x + 17 * Math.cos(a), y + 17 * Math.sin(a));
+        g.stroke()
+      }
+      if (names) {
+        g.fillStyle = 'white';
+        g.font = 'bold 16px system-ui';
+        g.fillText(who(p[0]) + ' ' + (p[6] ?? '?') + ' HP · ' + (p[7] || '?'), x + 10, y)
+      }
+    }
+    for (const e of r.events) {
+      if (e.xy && e.time <= time && time - e.time <= 2 && (e.kind === 'kill' || e.kind === 'bomb_planted' ||
+          utility && isUtility(e.kind))) {
+        const [x, y] = uv(...e.xy);
+        g.fillStyle = '#fc5';
+        g.font = '18px system-ui';
+        g.fillText(kind(e.kind), x, y)
+      }
+    }
+    const bomb = r.events.filter(e => e.time <= time && ['bomb_pickup', 'bomb_dropped', 'bomb_planted',
+      'bomb_exploded', 'bomb_defused'
+    ].includes(e.kind)).at(-1);
+    if (bomb) {
+      let pos = null;
+      if (bomb.kind === 'bomb_pickup') {
+        const carrier = frame?.[1].find(p => data.roster[p[0]][0] === bomb.pid);
+        if (carrier) pos = carrier.slice(2, 4)
+      }
+      if (bomb.kind === 'bomb_planted') pos = bomb.xy;
+      if (pos) {
+        const [u, v] = uv(...pos);
+        g.fillStyle = '#fff372';
+        g.fillRect(u - 5, v - 15, 10, 7);
+        g.font = 'bold 16px system-ui';
+        g.fillText('C4', u + 8, v - 9)
+      }
+    }
+    g.restore()
+  }
+  if (cv) {
+    await radar.decode();
+    if (version !== epoch) return;
+    cv.onclick = ev => {
+      const box = cv.getBoundingClientRect(),
+        x = ((ev.clientX - box.left) * 1024 / box.width - 512) / zoom + 512,
+        y = ((ev.clientY - box.top) * 1024 / box.height - 512) / zoom + 512;
+      const ps = frameAt(stream, time)?.[1] || [];
+      const hit = ps.map(p => {
+        const [u, v] = uv(p[2], p[3]);
+        return [Math.hypot(x - u, y - v), p]
+      }).sort((a, b) => a[0] - b[0])[0];
+      if (hit && hit[0] <= 18) {
+        const p = hit[1];
+        team = r[p[1]] || team;
+        player = data.roster[p[0]][0];
+        trail = true;
+        render()
+      }
+    };
+    const slider = el('input', null, controls);
+    slider.type = 'range';
+    slider.min = 0;
+    slider.max = r.duration;
+    slider.step = .1;
+    time = Math.min(time, r.duration);
+    clock = el('output', null, controls);
+
+    function seek(v) {
+      time = Math.min(r.duration, Math.max(0, v));
+      slider.value = time;
+      clock.textContent = '+' + time.toFixed(1) + ' s';
+      draw()
+    }
+    slider.oninput = () => seek(+slider.value);
+    button(controls, '▶ / Ⅱ', () => {
+      if (timer) {
+        stop();
+        return
+      }
+      if (time >= r.duration) seek(0);
+      let last = performance.now();
+      timer = setInterval(() => {
+        const now = performance.now();
+        seek(time + (now - last) * speed / 1000);
+        last = now;
+        if (time >= r.duration) stop()
+      }, 100)
+    });
+    button(controls, '↺', () => seek(0));
+    select(controls, '×', [.5, 1, 2, 4].map(x => [x, x]), speed, v => speed = +v);
+    button(controls, tr('路线', 'Trails'), () => {
+      trail = !trail;
+      draw()
+    });
+    button(controls, tr('仅本队 / 双方', 'Team / both'), () => {
+      ownOnly = !ownOnly;
+      draw()
+    });
+    button(controls, tr('姓名', 'Names'), () => {
+      names = !names;
+      draw()
+    });
+    button(controls, tr('道具', 'Utility'), () => {
+      utility = !utility;
+      draw()
+    });
+    button(controls, '±', () => {
+      zoom = zoom === 1 ? 1.5 : 1;
+      draw()
+    });
+    button(controls, '⛶', () => cv.requestFullscreen?.());
+    seek(time);
+    el('small', tr('每秒一次真实位置。连线仅连接相邻采样。',
+        'One recorded position per second. Lines connect adjacent samples only.'),
+      c)
+  }
+
+  const details = el('details', null, c);
+  el('summary', tr('事件时间线与采样证据', 'Event timeline and sample evidence'), details);
+  const list = el('div', null, details);
+  list.className = 'events';
+  for (const e of r.events.filter(e => e.kind !== 'death')) button(list, clockText(e.time) + ' · ' + kind(e
+    .kind) + ' · ' + eventText(e), () => {
+      time = e.time;
+      render()
+    })
+}
+const labels = [
+  ['战队战术报告', 'Team tactics'],
+  ['选手站位分析', 'Player positioning'],
+  ['战术地图', 'Tactical maps'],
+  ['逐回合复盘', 'Round review'],
+  ['教练与反制方案', 'Coaching & counters']
+];
+const types = {
+  pistol: ['手枪局', 'Pistol'],
+  eco: ['经济局', 'Eco'],
+  force: ['强起局', 'Force buy'],
+  half: ['半起局', 'Half buy'],
+  full: ['长枪局', 'Full buy'],
+  unknown: ['经济未知', 'Unknown buy']
+};
+const kinds = {
+  kill: ['击杀', 'Kill'],
+  death: ['死亡', 'Death'],
+  trade: ['补枪', 'Trade'],
+  damage: ['伤害', 'Damage'],
+  blind: ['致盲', 'Blind'],
+  region_sample: ['区域变化', 'Area change'],
+  grenade_thrown: ['投掷道具', 'Grenade thrown'],
+  decoy_detonate: ['诱饵弹生效', 'Decoy activated'],
+  hegrenade_detonate: ['高爆弹爆炸', 'HE detonation'],
+  flashbang_detonate: ['闪光弹爆开', 'Flash detonation'],
+  smokegrenade_detonate: ['烟雾展开', 'Smoke bloom'],
+  inferno_startburn: ['燃烧区域形成', 'Fire started'],
+  molotov_detonate: ['燃烧弹落地', 'Molotov impact'],
+  round_freeze_end: ['冻结结束', 'Freeze ended'],
+  round_end: ['回合结束', 'Round ended'],
+  bomb_pickup: ['拾取炸弹', 'Bomb picked up'],
+  bomb_dropped: ['丢落炸弹', 'Bomb dropped'],
+  bomb_planted: ['下包成功', 'Bomb planted'],
+  bomb_beginplant: ['开始下包', 'Plant started'],
+  bomb_begindefuse: ['开始拆包', 'Defuse started'],
+  bomb_defused: ['拆包成功', 'Bomb defused'],
+  bomb_exploded: ['炸弹爆炸', 'Bomb exploded']
+};
+const reasons = {
+  ct_killed: ['CT 全员阵亡', 'all defenders were eliminated'],
+  t_killed: ['T 全员阵亡', 'all attackers were eliminated'],
+  target_bombed: ['炸弹爆炸', 'the bomb exploded'],
+  bomb_defused: ['成功拆包', 'the bomb was defused'],
+  target_saved: ['回合时间耗尽', 'time expired']
+};
+const legacy = '__LEGACY_MAP_GZIP__';
+let mapMode = 'heat',
+  legacyText = '';
+const kind = k => tr(...(kinds[k] || ['比赛事件', 'Match event']));
+const econ = k => tr(...(types[k] || types.unknown));
+const place = k => !k || k === '?' ? tr('点位未知', 'unknown location') : lang === 'zh' ? (data.places[k.toLowerCase()
+  .replace(/[^a-z0-9]/g, '')] || ({
+  Mid: '中路',
+  A: 'A 区',
+  B: 'B 区',
+  spread: '分散',
+  unknown: '方向未知'
+} [k]) || k) : k.replace(/([a-z])([A-Z])/g, '$1 $2');
+const clockText = t => '+' + Number(t).toFixed(1).replace(/\.0$/, '') + tr(' 秒', 's');
+
+function evidence(parent, rows) {
+  const unique = [...new Set(rows.map(r => r.n))];
+  if (!unique.length) return;
+  const d = el('details', null, parent);
+  el('summary', tr('查看回合依据', 'Round evidence') + ' · ' + unique.length, d);
+  const chips = el('div', null, d);
+  chips.className = 'chips';
+  for (const n of unique) button(chips, 'R' + n, () => openRound(n))
+}
+
+function openRound(n) {
+  round = n;
+  time = 0;
+  tab = 3;
+  render()
+}
+
+function article(parent, title, body, rows = []) {
+  const a = el('article', null, parent);
+  el('h3', title, a);
+  el('p', body, a);
+  evidence(a, rows);
+  return a
+}
+
+function deck(c) {
+  const d = el('div', null, c);
+  d.className = 'deck';
+  return d
+}
+
+function rank(rows, value) {
+  const groups = new Map();
+  for (const r of rows) {
+    const v = value(r);
+    if (v == null || v === '' || v === 'unknown') continue;
+    const list = groups.get(v) || [];
+    list.push(r);
+    groups.set(v, list)
+  }
+  return [...groups].sort((a, b) => b[1].length - a[1].length)
+}
+const pct = (a, b) => b ? Math.round(100 * a / b) + '%' : '—';
+
+function route(r, s, pid) {
+  const paths = Object.entries(r.facts.players).filter(([id, p]) => p.side === s && (!pid || pid === id)).map(([id,
+    p
+  ]) => [id, p.path.filter(([t, k]) => t >= 5 && t <= 45 && k)]);
+  const eligible = paths.filter(([, p]) => p.length > 1);
+  if (!eligible.length) return null;
+  return eligible.sort((a, b) => b[1].length - a[1].length)[0]
+}
+
+function locPath(path) {
+  return path.map(([t, k]) => place(k) + ' (' + clockText(t) + ')').join(' → ')
+}
+
+function commonCard(c, title, rows, value, describe) {
+  const groups = rank(rows, value),
+    eligible = groups.reduce((a, v) => a + v[1].length, 0);
+  if (!eligible) {
+    article(c, title, tr('当前筛选下没有足够的位置或事件证据。', 'Insufficient position or event evidence in this selection.'));
+    return
+  }
+  const [k, rs] = groups[0];
+  article(c, title, describe(k, rs.length, eligible, pct(rs.length, eligible)), rs)
+}
+const validDirection = r => r.analysis?.T?.opening_direction_15s;
+
+function matchReading(c, rows) {
+  const attacks = rows.filter(r => sideOf(r) === 'T'),
+    defenses = rows.filter(r => sideOf(r) === 'CT');
+  const chains = rank(attacks, r => {
+    const op = validDirection(r),
+      ex = r.facts.execute,
+      pl = r.facts.plant;
+    if (!op || op === 'unknown' || !ex) return null;
+    return [op, ex[1], pl?.[1] || '—'].join('|')
+  });
+  const d = el('section', null, c);
+  d.className = 'story';
+  el('h2', tr('战术解读', 'Tactical reading'), d);
+  if (chains.length) {
+    const [key, rs] = chains[0], [op, ex, pl] = key.split('|'), n = chains.reduce((a, v) => a + v[1].length, 0);
+    el('p', tr('把开局站位与后续交战连起来看，' + name(team) + ' 在 ' + n + ' 个能追踪执行过程的进攻回合中，有 ' + rs.length + ' 局呈现同一条线索：第 15 秒' +
+        (op === 'spread' ? '队员分散' : '人员偏向' + place(op)) + '，随后至少三名队员在 ' + ex + ' 区集中，附近出现交战或下包。' + (pl === '—' ?
+          '这组回合未记录到已知包点的成功下包。' : '这组回合最终在 ' + pl + ' 点下包。'),
+        'In ' + rs.length + ' of ' + n + ' attacks with a traceable execution, ' + name(team) + (op ===
+          'spread' ? ' started spread out' : ' favored ' + place(op)) +
+        ' at 15 seconds, then grouped at least three players in the ' + ex +
+        ' region ahead of a fight or plant. ' + (pl === '—' ?
+          'No known plant site was recorded in these rounds.' : 'These rounds ended with plants at ' + pl + '.')
+        ), d);
+    evidence(d, rs)
+  }
+  const pattern = rank(defenses, r => {
+    const op = r.analysis?.CT?.formation;
+    const late = r.facts.ct.find(g => g[0] >= 30);
+    return op && late ? op + '|' + late[1] : null
+  });
+  if (pattern.length) {
+    const [k, rs] = pattern[0], [f, area] = k.split('|');
+    el('p', tr('防守端，' + rs.length + ' 个回合从 ' + f.replace('Mid', '中路') + ' 的开局阵型，发展为第 30 秒后至少两人在' + place(area) +
+      '同点。这里统计的是有时间顺序的实测站位。', 'On defense, ' + rs.length + ' rounds opened in a ' + f +
+      ' setup and later showed at least two defenders together at ' + place(area) +
+      ' after 30 seconds. The sequence comes from live position samples.'), d);
+    evidence(d, rs)
+  }
+  if (!pattern.length && !chains.length) el('p', tr('当前样本缺少能同时连接开局、中期集中位置和交战的连续证据。下方分项列出已有观察。',
+    'This selection lacks continuous evidence connecting the opening, later groups and contact. The sections below report the observations that are available.'
+    ), d);
+}
+
+function teamReport(c, rows) {
+  matchReading(c, rows);
+  const t = rows.filter(r => sideOf(r) === 'T'),
+    ct = rows.filter(r => sideOf(r) === 'CT'),
+    known = rows.filter(r => r.winner),
+    wins = known.filter(r => r.winner === team);
+  const d = deck(c);
+  article(d, tr('比赛走势', 'Match performance'), tr(name(team) + ' 在当前样本的 ' + known.length + ' 个胜方已知回合中赢下 ' + wins
+      .length + ' 个，胜率 ' + pct(wins.length, known.length) + '。其中有 ' + t.length + ' 个进攻回合、' + ct.length +
+      ' 个防守回合。',
+      name(team) + ' won ' + wins.length + ' of ' + known.length + ' decided rounds (' + pct(wins.length, known
+        .length) + '). The selection covers ' + t.length + ' attacking and ' + ct.length + ' defending rounds.'),
+    rows);
+  commonCard(d, tr('T 方开局方向', 'T opening distribution'), t, validDirection, (k, n, v, p) => tr('在 ' + v +
+    ' 个可识别开局中，' + n + ' 次于第 15 秒呈现' + place(k) + '分布（' + p + '）。后续执行和下包位置另按各自证据统计。', n + ' of ' + v +
+    ' classified attacking openings (' + p + ') showed a ' + place(k) +
+    ' distribution at 15 seconds. Execution and plants are counted separately.'));
+  commonCard(d, tr('执行区域与下包', 'Execution area'), t, r => r.facts.execute?.[1], (k, n, v, p) => tr('有 ' + v +
+    ' 个进攻回合同时观测到至少三名队员集中及随后交战或下包。其中 ' + n + ' 个回合在 ' + k + ' 区形成执行候选，占 ' + p + '。', 'In ' + v +
+    ' attacks, at least three players grouped in a region followed by combat or a plant. ' + k +
+    ' accounted for ' + n + ' of those executions (' + p + ').'));
+  commonCard(d, tr('实际下包点', 'Recorded plants'), t, r => r.facts.plant?.[1], (k, n, v, p) => tr('已识别包点的 ' + v +
+    ' 个进攻回合中，有 ' + n + ' 次在 ' + k + ' 点完成下包（' + p + '）。', n + ' of ' + v +
+    ' attacking rounds with a known plant site ended in a ' + k + ' plant (' + p + ').'));
+  commonCard(d, tr('CT 开局防守阵型', 'CT opening setup'), ct, r => r.analysis?.CT?.formation, (k, n, v, p) => tr('在 ' +
+    v + ' 个有阵型证据的防守回合中，最常见的开局分布为 ' + k.replace('Mid', '中路') + '，出现 ' + n + ' 次（' + p + '）。可展开对应回合查看其后续调整。',
+    'The most frequent opening setup was ' + k + ', seen in ' + n + ' of ' + v +
+    ' classifiable defensive rounds (' + p + '). The linked rounds show how the setup changed.'));
+  for (const [s, sample] of [
+      ['T', t],
+      ['CT', ct]
+    ]) {
+    const seq = r => {
+      const gs = r.facts[s.toLowerCase()].filter(([sec]) => sec >= 20 && sec <= 60);
+      return gs.length >= 2 ? gs[0][1] + '|' + gs.at(-1)[1] : null
+    };
+    commonCard(d, s === 'T' ? tr('中期集合与转移', 'Mid-round attacking groups') : tr('中期协防与补位', 'Defensive adjustments'),
+      sample, seq, (k, n, v, p) => {
+        const [a, b] = k.split('|').map(place);
+        return tr('在 ' + v + ' 个有多次双人以上同点采样的回合中，' + n + ' 个回合的首末集中位置为' + a + ' → ' + b + '（' + p +
+          '）。此处记录团队分布的变化，个人路线见逐回合复盘。', 'In ' + n + ' of ' + v +
+          ' rounds with repeated groups of two or more (' + p +
+          '), the first and last mid-round groups were at ' + a + ' → ' + b +
+          '. Individual paths are available in the round review.')
+      });
+    const example = sample.find(r => route(r, s));
+    if (example) {
+      const [id, path] = route(example, s);
+      article(d, s + tr(' 方实测路线', ' observed route'), tr('R' + example.n + ' 的开局至中期，',
+        'From opening to mid-round in R' + example.n + ', ') + (data.teams[team].players[id] || '?') + tr(
+        ' 依次经过 ', ' was sampled along ') + locPath(path) + '.', [example])
+    }
+  }
+  for (const advantage of [true, false]) {
+    const group = rows.filter(r => r.facts.combat[0] && (r.facts.combat[0].team === team) === advantage);
+    if (!group.length) continue;
+    const settled = group.filter(r => r.winner),
+      won = settled.filter(r => r.winner === team);
+    const g = rank(group, r => {
+      const first = r.facts.combat[0];
+      return r.facts[sideOf(r).toLowerCase()].find(x => x[0] > first.t)?.[1]
+    });
+    const next = g[0];
+    article(d, advantage ? tr('取得首杀之后', 'After the opening kill') : tr('遭遇首死之后', 'After the opening death'), tr(
+      '这 ' + group.length + ' 个回合中，胜方已知的 ' + settled.length + ' 局赢下 ' + won.length + ' 局。', 'The team won ' +
+      won.length + ' of ' + settled.length + ' decided rounds in this ' + group.length + '-round sample.') + (
+      next ? tr(' 首次交战后，下一次记录到的多人集中位置以' + place(next[0]) + '最常见，共 ' + next[1].length + ' 局。',
+        ' The most frequent next observed group was at ' + place(next[0]) + ', in ' + next[1].length +
+        ' rounds.') : ''), group)
+  }
+  el('h3', tr('不同购买条件下的打法', 'Tactics by buy type'), c);
+  const buys = deck(c);
+  for (const k of ['pistol', 'eco', 'force', 'half', 'full']) {
+    const rs = rows.filter(r => r.buy[sideOf(r)] === k);
+    if (!rs.length) continue;
+    const atk = rs.filter(r => sideOf(r) === 'T'),
+      def = rs.filter(r => sideOf(r) === 'CT');
+    const go = rank(atk, validDirection)[0],
+      hold = rank(def, r => r.analysis?.CT?.formation)[0];
+    article(buys, econ(k), tr('共 ' + rs.length + ' 个回合。', 'Across ' + rs.length + ' rounds. ') + (go ? tr(
+      '进攻开局最常见为' + place(go[0]) + '（' + go[1].length + '/' + atk.length + '）。',
+      'The leading opening distribution was ' + place(go[0]) + ' (' + go[1].length + '/' + atk.length +
+      ' attacks). ') : tr('进攻方向样本不足。', 'Insufficient attacking-direction evidence. ')) + (hold ? tr(
+      '防守开局最常见为 ' + hold[0].replace('Mid', '中路') + '（' + hold[1].length + '/' + def.length + '）。',
+      'The leading defensive setup was ' + hold[0] + ' (' + hold[1].length + '/' + def.length + ' defenses).'
+      ) : tr('防守阵型样本不足。', 'Insufficient formation evidence.')), rs)
+  }
+  const util = rank(rows, r => r.events.find(e => e.pid in data.teams[team].players && isUtility(e.kind))?.kind)[
+  0];
+  if (util) article(deck(c), tr('首个已定位道具', 'First located utility'), tr('本队最常见的首个道具生效事件是' + kind(util[0]) +
+      '，在当前 ' + rows.length + ' 个回合中出现 ' + util[1].length + ' 次。回合时间线可核对它与首次击杀的先后顺序。',
+      'The team’s most common first located utility event was ' + kind(util[0]) + ', observed in ' + util[1]
+      .length + ' of ' + rows.length + ' rounds. The round timelines show its order relative to first contact.'),
+    util[1])
+}
+
+function playerReport(c, rows) {
+  const cards = el('div', null, c);
+  cards.className = 'players';
+  if (!players().some(([id]) => id === player)) player = players()[0]?.[0] || '';
+  for (const [id, nick] of players()) {
+    const b = button(cards, nick, () => {
+      player = id;
+      render()
+    }, id === player);
+    b.className = 'player'
+  }
+  if (!player) return;
+  const nick = data.teams[team].players[player],
+    valid = rows.filter(r => r.facts.players[player]);
+  el('h2', nick, c);
+  const stats = rows.map(r => r.stats[player]).filter(Boolean),
+    sum = k => stats.reduce((n, p) => n + p[k], 0);
+  el('p', tr('有效回合 ', 'Observed rounds ') + stats.length + ' · ' + tr('击杀 / 死亡 / 助攻 ',
+    'Kills / deaths / assists ') + sum('k') + ' / ' + sum('d') + ' / ' + sum('a') + ' · ' + tr('场均回合伤害 ',
+    'ADR ') + (stats.length ? (sum('hp') / stats.length).toFixed(1) : '—'), c).className = 'meta';
+  const floors = {
+    upper: 0,
+    lower: 0
+  };
+  for (const r of rows) {
+    const f = r.facts.players[player]?.levels || {};
+    floors.upper += f.upper || 0;
+    floors.lower += f.lower || 0
+  }
+  if (floors.upper + floors.lower) el('p', tr('按实测高度分层：上层 ' + floors.upper + ' 秒，下层 ' + floors.lower + ' 秒。',
+    'Measured altitude sections: ' + floors.upper + ' seconds upstairs and ' + floors.lower +
+    ' seconds downstairs.'), c);
+  const heatPane = el('section', null, c);
+  heatPane.className = 'story';
+  el('h3', tr('个人活动热力图', 'Individual heatmap'), heatPane);
+  showHeat(heatPane, rows, epoch).catch(fail);
+  const d = deck(c);
+  for (const s of ['CT', 'T']) {
+    const group = valid.filter(r => sideOf(r) === s);
+    for (const [key, label, sec] of [
+        ['opening', tr('开局点位', 'opening position'), 15],
+        ['middle', tr('中期站位', 'mid-round position'), 40]
+      ]) commonCard(d, s + ' · ' + label, group, r => r.facts.players[player][key], (k, n, v, p) => tr(nick +
+      ' 在第 ' + sec + ' 秒仍有位置记录的 ' + v + ' 个回合中，有 ' + n + ' 次处于' + place(k) + '（' + p + '）。', 'At +' + sec +
+      's, ' + nick + ' occupied ' + place(k) + ' in ' + n + ' of ' + v +
+      ' rounds with an observed position (' + p + ').'));
+    const routes = rank(group, r => {
+      const path = r.facts.players[player].path.filter(([t]) => t >= 5 && t <= 45);
+      return path.length >= 2 ? path.slice(0, 2).map(v => v[1]).join('|') : null
+    });
+    if (routes.length) {
+      const [key, rs] = routes[0];
+      article(d, s + tr(' 方常见路线', ' recurring route'), tr('开局至中期，' + nick + ' 在 ' + rs.length + ' 个回合先后经过',
+          'From the opening into mid-round, ' + nick + ' moved through ') + key.split('|').map(place).join(
+        ' → ') + tr('。', ' in ' + rs.length + ' rounds.'), rs)
+    }
+  }
+  const stays = new Map();
+  for (const r of valid)
+    for (const [k, v] of Object.entries(r.facts.players[player].stays)) {
+      const item = stays.get(k) || {
+        total: 0,
+        rs: []
+      };
+      item.total += v;
+      item.rs.push(r);
+      stays.set(k, item)
+    }
+  const lead = [...stays].sort((a, b) => b[1].total - a[1].total)[0];
+  if (lead) {
+    const [k, x] = lead, sum = [...stays.values()].reduce((a, b) => a + b.total, 0);
+    article(d, tr('活动时间最集中的区域', 'Greatest observed dwell time'), tr(nick + ' 在' + place(k) + '累计观测到 ' + x.total +
+      ' 秒，占有效已知点位活动时间的 ' + pct(x.total, sum) + '；涉及 ' + x.rs.length + ' 个回合。', nick + ' spent ' + x.total +
+      ' observed seconds at ' + place(k) + ' (' + pct(x.total, sum) + ' of known-location time), across ' + x
+      .rs.length + ' rounds.'), x.rs)
+  }
+  for (const [key, title] of [
+      ['contact', tr('首次交战', 'First contact')],
+      ['kills', tr('击杀位置', 'Kill positions')],
+      ['deaths', tr('死亡位置', 'Death positions')],
+      ['post', tr('下包后的防守调整', 'Post-plant defensive adjustment')]
+    ]) commonCard(d, title, key === 'post' ? valid.filter(r => sideOf(r) === 'CT') : valid, r => {
+    const p = r.facts.players[player];
+    return key === 'post' ? (p[key] && p.opening ? p.opening + '|' + p[key] : null) : key === 'contact' ? p
+      .contact?.[1] : p[key]?.[0]
+  }, (k, n, v, p) => tr('有 ' + v + ' 个回合提供了该项证据，其中 ' + n + ' 个回合的首次观测为' + k.split('|').map(place).join(' → ') +
+    '（' + p + '）。', 'The first matching observation was ' + k.split('|').map(place).join(' → ') + ' in ' + n +
+    ' of ' + v + ' rounds with evidence (' + p + ').'));
+}
+
+function coaching(c, rows) {
+  const d = deck(c);
+  for (const s of ['CT', 'T']) {
+    const sample = rows.filter(r => sideOf(r) === s);
+    const entries = [];
+    for (const [pid, nick] of players()) {
+      const patterns = rank(sample, r => {
+        const p = r.facts.players[pid];
+        if (!p) return null;
+        if (s === 'CT') return p.opening;
+        const route = p.path.filter(([t]) => t >= 5 && t <= 30);
+        return route.length >= 2 ? route.slice(0, 2).map(a => a[1]).join('|') : null
+      });
+      if (patterns.length) {
+        const [k, rs] = patterns[0];
+        entries.push({
+          nick,
+          k,
+          rs,
+          v: patterns.reduce((a, b) => a + b[1].length, 0)
+        })
+      }
+    }
+    const best = entries.sort((a, b) => b.rs.length - a.rs.length)[0];
+    if (!best) continue;
+    const {
+      nick,
+      k,
+      rs,
+      v
+    } = best, loc = k.split('|').map(place).join(' → ');
+    const a = article(d, s + tr(' 方备战重点', ' preparation focus'), tr('观察事实：' + nick + ' 在 ' + v + ' 个有记录的回合中，有 ' +
+      rs.length + ' 次' + (s === 'CT' ? '在第 15 秒处于' : '在前 30 秒经过') + loc + '（' + pct(rs.length, v) + '）。',
+      'Observation: ' + nick + ' was observed ' + (s === 'CT' ? 'at 15 seconds at ' :
+        'on this route inside 30 seconds: ') + loc + ' in ' + rs.length + ' of ' + v + ' rounds (' + pct(rs
+        .length, v) + ').'), rs);
+    el('p', rs.length < 3 ? tr('规则推断：重复证据较少，目前只作为个案。',
+      'Inference: too few repetitions to call this a recurring pattern.') : tr('规则推断：这是本场同阶段反复出现的位置线索。',
+      'Inference: the same position or route recurred at this phase of this match.'), a);
+    el('p', s === 'CT' ? tr('教练建议：复盘' + nick + '在' + loc + '首次受伤之前的队友位置，以及首颗闪光与接触的时间差，再决定是否练习闪后协同清点。',
+      'Coaching: review support positions around ' + nick + ' at ' + loc +
+      ' and the delay between the first flash and contact before rehearsing a paired clear.') : tr(
+      '教练建议：逐回合查看' + nick + '经过' + loc + '时是否有第二人同行，比较路线被打断与顺利通过时的道具顺序。',
+      'Coaching: check whether a second attacker accompanies ' + nick + ' along ' + loc +
+      ' and compare utility order in contested and uncontested rounds.'), a)
+  }
+}
+
+function review(c, r) {
+  c.dataset.round = String(r.n);
+  const title = el('h2', 'R' + r.n + ' · ' + name(r.T) + ' / ' + name(r.CT), c);
+  title.dataset.round = String(r.n);
+  const defended = r.facts.ct,
+    attacked = r.facts.t,
+    combat = r.facts.combat,
+    plant = r.facts.plant;
+  const meta = el('p', tr('进攻 ', 'Attack ') + name(r.T) + ' · ' + econ(r.buy.T) + ' / ' + tr('防守 ', 'Defense ') +
+    name(r.CT) + ' · ' + econ(r.buy.CT) + (r.score ? ' · ' + tr('开局比分（T : CT）', 'Opening score (T : CT)') + ' ' +
+      r.score.t + ' : ' + r.score.ct : '') + ' · ' + tr('胜方 ', 'Winner ') + name(r.winner), c);
+  meta.className = 'meta';
+  const d = deck(c);
+
+  function cluster(group, min, max) {
+    const v = group.find(x => x[0] >= min && x[0] <= max);
+    return v ? tr(clockText(v[0]) + '在' + place(v[1]) + '观测到 ' + v[2] + ' 人', v[2] + ' players were observed at ' +
+      place(v[1]) + ' at ' + clockText(v[0])) : null
+  }
+  const opT = cluster(attacked, 5, 20),
+    opCT = cluster(defended, 5, 20);
+  article(d, tr('开局部署', 'Opening setup'), tr('T 方' + (opT || '缺少多人同点快照') + '。CT 方' + (opCT || '缺少多人同点快照') + '。',
+    'For T, ' + (opT || 'no multi-player group was recorded') + '. For CT, ' + (opCT ||
+      'no multi-player group was recorded') + '.'));
+  const duel = combat[0],
+    mid = cluster(attacked, 20, 55),
+    trade = r.events.find(e => e.kind === 'trade');
+  article(d, tr('首次交战与中期', 'First contact and mid-round'), (duel ? tr(clockText(duel.t) + '，' + duel.a + ' 在' +
+    place(duel.at) + '取得首个敌方击杀，对手为' + duel.v + '。', 'At ' + clockText(duel.t) + ', ' + duel.a +
+    ' took the opening enemy kill from ' + place(duel.at) + ' against ' + duel.v + '. ') : tr(
+    '没有可归属双方的敌方击杀记录。', 'No attributed enemy kill was recorded. ')) + (mid ? tr('中期 T 方' + mid + '。',
+    'For T in mid-round, ' + mid + '. ') : tr('此回合中期没有可识别的多人集中记录。',
+    'No mid-round attacking group was identified. ')) + (trade ? tr('在 ' + clockText(trade.time) +
+    ' 检测到五秒内补枪。', 'A trade within five seconds was recorded at ' + clockText(trade.time) + '.') : ''));
+  const x = r.facts.execute,
+    util = r.events.filter(e => isUtility(e.kind)),
+    execUtil = x ? util.filter(e => e.time <= x[0] && e.time >= x[0] - 8) : [];
+  article(d, tr('进攻执行', 'Attack execution'), (x ? tr(clockText(x[0]) + ' 在 ' + x[1] + ' 区观测到 ' + x[2] +
+    ' 名进攻队员集中，随后发生同区交战或下包。', 'At ' + clockText(x[0]) + ', ' + x[2] + ' attackers grouped in the ' + x[1] +
+    ' region ahead of a local fight or plant. ') : tr('缺少多人位置和后续事件的共同证据，执行方向未明确分类。',
+    'An execution direction could not be classified from both positions and subsequent events. ')) + (execUtil
+    .length ? tr('执行前八秒有 ' + execUtil.length + ' 个已定位道具生效事件，包括' + kind(execUtil[0].kind) + '。', 'There were ' +
+      execUtil.length + ' located utility events in the preceding eight seconds, including ' + kind(execUtil[0]
+        .kind) + '. ') : '') + (plant ? tr(plant[2] + ' 于 ' + clockText(plant[0]) + ' 在 ' + place(plant[1]) +
+    ' 完成下包。', plant[2] + ' planted at ' + place(plant[1]) + ' at ' + clockText(plant[0]) + '.') : tr(
+    '没有成功下包记录。', 'No successful plant was recorded.')));
+  const example = Object.entries(r.facts.players).find(([, p]) => p.side === 'CT' && p.opening && p.middle && p
+    .opening !== p.middle);
+  article(d, tr('防守调整', 'Defensive adjustment'), example ? tr((data.teams[r.CT]?.players[example[0]] || '?') +
+    ' 在第 15 秒位于' + place(example[1].opening) + '，第 40 秒位于' + place(example[1].middle) + '。这两次快照记录了防守位置变化。', (
+      data.teams[r.CT]?.players[example[0]] || '?') + ' was at ' + place(example[1].opening) + ' at 15s and ' +
+    place(example[1].middle) + ' at 40s. Those snapshots document a defensive shift.') : tr(
+    '在同时具备第 15 和第 40 秒点位记录的防守队员中，没有确认跨点变化。',
+    'No cross-area shift was established among defenders observed at both 15s and 40s.'));
+  const post = plant ? combat.filter(k => k.t >= plant[0]) : [],
+    last = combat.at(-1),
+    why = reasons[r.facts.reason];
+  article(d, tr('回防与残局', 'Post-plant and closing fights'), (plant ? tr('下包后记录到 ' + post.length + ' 次敌方击杀。',
+    'There were ' + post.length + ' enemy kills after the plant. ') : tr('本回合没有进入已记录的下包后阶段。',
+    'This round had no recorded post-plant phase. ')) + (last ? tr('最后一次敌方击杀发生在 ' + clockText(last.t) + '，' +
+    last.a + ' 击杀了' + last.v + '，受害者位于' + place(last.vt) + '。', 'The last enemy kill came at ' + clockText(
+      last.t) + ': ' + last.a + ' eliminated ' + last.v + ' near ' + place(last.vt) + '.') : ''));
+  article(d, tr('胜负依据', 'Result evidence'), tr('回合观测时长为 ' + r.duration.toFixed(1) + ' 秒。',
+      'Observed round time was ' + r.duration.toFixed(1) + ' seconds. ') + (why ? tr('结束事件记录为' + tr(...why) +
+      '。', 'The end event records that ' + tr(...why) + '. ') : tr('结束原因未知。', 'The end reason is unknown. ')) +
+    tr('胜方为' + name(r.winner) + '。', 'Winner: ' + name(r.winner) + '.'));
+}
+
+function eventText(e) {
+  if (e.kind === 'round_end') return reasons[e.text.trim()] ? tr(...reasons[e.text.trim()]) : '';
+  if (e.kind === 'region_sample') {
+    const [nick, route] = e.text.split(' · ');
+    return nick + ' · ' + (route || '').split(' → ').map(place).join(' → ')
+  }
+  return (e.text || '').replace(/\d+\.\d{2,}/g, v => String(Number(Number(v).toFixed(1)))).replace(/(?:None|nan)/g,
+    '—')
+}
+
+function render() {
+  stop();
+  const ver = ++epoch;
+  const c = $('content');
+  c.replaceChildren();
+  delete c.dataset.round;
+  $('status').textContent = '';
+  document.documentElement.lang = lang;
+  $('map').textContent = ({
+    de_mirage: 'Mirage',
+    de_dust2: 'Dust II',
+    de_ancient: 'Ancient'
+  } [data.map] || data.map) + ' · ' + tr('比赛报告', 'Match report');
+  $('summary').textContent = data.file + ' · ' + data.rounds.length + tr(' 个回合', ' rounds') + (data.observed_span ?
+    ' · ' + Math.round(data.observed_span / 60) + tr(' 分钟', ' min') : '');
+  $('language').hidden = window.parent !== window;
+  $('language').textContent = tr('English', '简体中文');
+  $('language').onclick = () => {
+    lang = lang === 'zh' ? 'en' : 'zh';
+    render()
+  };
+  const teams = $('teams');
+  teams.replaceChildren();
+  for (const [id, t] of Object.entries(data.teams)) {
+    const b = button(teams, '', () => {
+      team = id;
+      player = '';
+      render()
+    }, team === id);
+    b.className = 'team';
+    el('b', name(id), b);
+    el('strong', String(data.score[id] ?? '—'), b);
+    el('small', Object.values(t.players).join(' · '), b)
+  }
+  const nav = $('nav');
+  nav.replaceChildren();
+  labels.forEach((v, i) => button(nav, tr(...v), () => {
+    tab = i;
+    player = '';
+    time = 0;
+    render()
+  }, i === tab));
+  const f = $('filters');
+  f.replaceChildren();
+  if (tab !== 3) {
+    const all = ['', tr('全部', 'All')];
+    select(f, tr('阵营', 'Side'), [all, ['CT', 'CT'],
+      ['T', 'T']
+    ], side, v => {
+      side = v;
+      render()
+    });
+    select(f, tr('购买类型', 'Buy type'), [all, ...Object.keys(types).map(k => [k, econ(k)])], buy, v => {
+      buy = v;
+      render()
+    });
+    select(f, tr('回合结果', 'Result'), [all, ['W', tr('获胜', 'Won')],
+      ['L', tr('失利', 'Lost')]
+    ], result, v => {
+      result = v;
+      render()
+    })
+  }
+  const rows = filtered();
+  if (!rows.length && tab !== 3) {
+    el('p', tr('当前筛选没有有效回合。', 'No rounds match this selection.'), c);
+    return
+  }
+  if (tab === 0) {
+    teamReport(c, rows);
+    const extra = el('details', null, c);
+    el('summary', tr('战队名称', 'Team name'), extra);
+    button(extra, tr('编辑显示名称', 'Edit display name'), () => {
+      const v = prompt(tr('队名', 'Team name'), name(team));
+      if (v?.trim()) {
+        data.teams[team].name = v.trim();
+        render()
+      }
+    })
+  }
+  if (tab === 1) playerReport(c, rows);
+  if (tab === 2) {
+    const bar = el('div', null, c);
+    bar.className = 'row';
+    button(bar, tr('全队热力图', 'Team heatmap'), () => {
+      mapMode = 'heat';
+      render()
+    }, mapMode === 'heat');
+    button(bar, tr('战术地图与 3D 沙盘', 'Tactical map & 3D sandbox'), () => {
+      mapMode = '3d';
+      render()
+    }, mapMode === '3d');
+    if (mapMode === 'heat') {
+      player = '';
+      showHeat(c, rows, ver).catch(fail)
+    } else {
+      showLegacy(c, ver).catch(fail)
+    }
+  }
+  if (tab === 3) {
+    if (!data.rounds.some(r => r.n === round)) round = data.rounds[0]?.n;
+    if (round == null) return;
+    const bar = el('div', null, c);
+    bar.className = 'rounds';
+    for (const r of data.rounds) button(bar, 'R' + r.n, () => openRound(r.n), r.n === round);
+    const selected = data.rounds.find(r => r.n === round);
+    review(c, selected);
+    showReplay(c, selected, ver).catch(fail)
+  }
+  if (tab === 4) coaching(c, rows)
+}
+
+function localizedLegacy(html) {
+  if (lang !== 'en') return html;
+  const glossary = {
+    'CS2 真 3D 回合彩色站位图': 'CS2 round positioning',
+    '战术示意模型已就绪（非游戏原始地图网格）': 'Illustrative tactical model ready',
+    '导入本地雷达图': 'Import local radar',
+    '3D 立体模型': '3D model',
+    '3D 雷达融合': '3D radar overlay',
+    '2D 经典俯视': '2D overhead',
+    '3D立体模型': '3D model',
+    '3D雷达融合': '3D radar overlay',
+    '2D俯视': '2D overhead',
+    '实景原色': 'Map colors',
+    '战术白模': 'Tactical model',
+    '低平视': 'Low',
+    '高空': 'High',
+    '标准': 'Standard',
+    '重置': 'Reset',
+    '全部': 'All',
+    '全场': 'All halves',
+    '上半场': 'First half',
+    '下半场': 'Second half',
+    '加时赛': 'Overtime',
+    '手枪局': 'Pistol',
+    'Eco局': 'Eco',
+    '强起局': 'Force',
+    '半起局': 'Half buy',
+    '长枪局': 'Full buy',
+    '默认': 'Default',
+    '大号': 'Large',
+    '超大': 'Extra large',
+    '名字': 'Names',
+    '轨迹': 'Trails',
+    '首杀': 'Opening kill',
+    '道具事件': 'Utility',
+    '保存高清 PNG': 'Save PNG',
+    '关闭': 'Close',
+    '主题': 'Theme',
+    '视图': 'View',
+    '视角': 'Camera',
+    '局型': 'Buy type',
+    '半场': 'Half',
+    '时刻': 'Time',
+    '字号': 'Font size',
+    '录像': 'Match',
+    '官方雷达已就绪': 'radar ready',
+    '战术底图已就绪': 'tactical map ready',
+    '烟': 'Smoke',
+    '闪': 'Flash',
+    '火/HE': 'Fire/HE',
+    '炙热沙城2': '',
+    '荒漠迷城': '',
+    '远古遗迹': '',
+    '回合': 'Round',
+    '共': 'Total',
+    '局': 'rounds',
+    '胜': 'win',
+    '负': 'loss'
+  };
+  // Apply only to displayed labels and canvas text. Keep original data attributes and event handlers.
+  const source = '(' + function(dict, protectedNames) {
+    const keys = Object.keys(dict).sort((a, b) => b.length - a.length);
+
+    function translated(s) {
+      const keep = [];
+      for (const n of protectedNames) {
+        if (n && s.includes(n)) {
+          const marker = '⟦' + keep.length + '⟧';
+          keep.push(n);
+          s = s.split(n).join(marker)
+        }
+      }
+      for (const k of keys) s = s.split(k).join(dict[k]);
+      return s.replace(/⟦(\d+)⟧/g, (_, i) => keep[i])
+    }
+    const original = CanvasRenderingContext2D.prototype.fillText;
+    CanvasRenderingContext2D.prototype.fillText = function(text, ...args) {
+      return original.call(this, translated(String(text)), ...args)
+    };
+
+    function walk(root) {
+      if (root.nodeType === 3) {
+        const parent = root.parentElement;
+        if (!parent || ['SCRIPT', 'STYLE'].includes(parent.tagName)) return;
+        const val = translated(root.nodeValue);
+        if (val !== root.nodeValue) root.nodeValue = val;
+        return
+      }
+      if (root.nodeType === 1 && ['SCRIPT', 'STYLE'].includes(root.tagName)) return;
+      for (const child of root.childNodes) walk(child)
+    }
+    document.addEventListener('DOMContentLoaded', () => {
+      document.documentElement.lang = 'en';
+      walk(document.body);
+      new MutationObserver(ms => {
+        for (const m of ms) {
+          if (m.type === 'characterData') walk(m.target);
+          else
+            for (const n of m.addedNodes) walk(n)
+        }
+      }).observe(document.body, {
+        childList: true,
+        characterData: true,
+        subtree: true
+      })
+    });
+  }.toString() + ')(' + JSON.stringify(glossary) + ',' + JSON.stringify(data.roster.map(p => p[1])).replace(/</g,
+    '\\u003c') + ');';
+  return html.replace('<head>', '<head><scr' + 'ipt>' + source + '</scr' + 'ipt>');
+}
+async function showLegacy(c, ver) {
+  if (!legacy) {
+    el('p', tr('该报告未包含 3D 视图。', 'This file does not include the 3D view.'), c);
+    return
+  }
+  if (!legacyText) {
+    const bytes = Uint8Array.from(atob(legacy), v => v.charCodeAt(0));
+    legacyText = await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip')))
+      .text()
+  }
+  if (ver !== epoch) return;
+  const frame = el('iframe', null, c);
+  frame.className = 'mapframe';
+  frame.title = tr('原版战术地图与 3D 沙盘', 'Original tactical map and 3D sandbox');
+  frame.allowFullscreen = true;
+  frame.addEventListener('load', () => {
+    const doc = frame.contentDocument;
+    const modal = doc?.getElementById('modalBg');
+    if (!modal) return;
+    const rules = doc.createElement('style');
+    rules.textContent = '.topbar{position:static}.modal-bg{align-items:flex-start}.modal-head{position:sticky;top:0;background:var(--card);z-index:1;flex-wrap:wrap}';
+    doc.head.append(rules);
+    new MutationObserver(() => {
+      if (modal.classList.contains('open')) {
+        frame.scrollIntoView({block:'start'});
+        modal.querySelector('.modal-box').scrollTop = 0;
+      }
+    }).observe(modal,{attributes:true,attributeFilter:['class']});
+  }, {once:true});
+  frame.srcdoc = localizedLegacy(legacyText);
+}
+
+render();
+</script></html>
