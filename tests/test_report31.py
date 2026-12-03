@@ -5,6 +5,21 @@ from map_zones import get_radar_config
 
 
 class ReportEvidenceTests(unittest.TestCase):
+
+    def test_train_uses_overview_floor_boundary(self):
+        self.assertEqual(radar_floor("de_train", -50), "upper")
+        self.assertEqual(radar_floor("de_train", -50.1), "lower")
+        self.assertIsNone(radar_floor("de_train", -5001))
+
+    def test_new_licensed_maps_have_square_images(self):
+        from PIL import Image
+        from visual_report import LICENSED_RADAR_FILES, licensed_radar_path
+        for map_name in LICENSED_RADAR_FILES:
+            with self.subTest(map_name=map_name):
+                with Image.open(licensed_radar_path(map_name)) as img:
+                    self.assertEqual(img.size, (1024, 1024))
+                self.assertIsNotNone(get_radar_config(map_name))
+
     def test_boundary_and_missing_level(self):
         self.assertEqual(radar_floor("de_nuke",-495),"upper")
         self.assertEqual(radar_floor("de_nuke",-496),"lower")
