@@ -54,6 +54,13 @@ Nuke lower, Overpass, Train and Vertigo use a calibrated grid because the review
 
 Real local demos passed offline heatmap, replay and 3D smoke checks: Ancient (17 rounds), Cache (14), Dust II (15), Inferno (15), Mirage (18) and Nuke (24). The Nuke sample contained 10,198 upper-layer and 2,180 lower-layer player-position observations. Nuke lower was tested on the coordinate grid. Anubis, Cobblestone, Overpass, Train and Vertigo have no matching local real-demo acceptance result. No map geometry or assumed Z is fabricated to fill missing data.
 
+## V3.1.2 research and reuse
+
+- Source 2 Viewer / ValveResourceFormat at `6cb4c32582ba9726d1c1ed9ae554b45001312064` was reviewed. The tool is MIT-licensed and its README expressly excepts game-derived test fixtures. Its code and binaries are not distributed here.
+- ValvePython vpk 1.4.0 (MIT) was used as a local, read-only research tool. It is not a runtime dependency. Local CS2 build 2000951 was used to cross-check overview numbers. No Valve textures, map archives or extracted game images are included.
+- MurkyYT/cs2-map-icons at `f187cf861fe87e08e4292349904ddebac905fa9a` and ees-q/cs2_radar_map_files at `08bbfbc2dc538b7d84fad8767ef971395cfe97d6` were reviewed as reference indexes. A repository license file was not returned at those revisions. Their radar art is extracted from Valve's game and is not used or fetched by the released report.
+- Setpos.gg PNG files remain the unmodified files listed above. The activity and event overlays are rendered separately. See `MAP_SUPPORT_V3.1.2.md` for the map-by-map status.
+
 ## 上游许可原文
 
 ### demoparser

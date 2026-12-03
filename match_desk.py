@@ -5,6 +5,7 @@ import gzip
 import json
 from pathlib import Path
 
+from observed_surface import observed_surfaces
 from report_evidence import LEVELS, local_radar, round_facts
 from map_zones import PLACE_ZH
 from coach import build_coach_findings
@@ -335,6 +336,7 @@ def match_payload(parsed):
         radar=radar_file_to_data_uri(radar),
         licensed_radar=is_licensed_radar(radar),
         levels=LEVELS.get(map_name),
+        observed=observed_surfaces(map_name, parsed['rounds']) if not radar or map_name in LEVELS else {},
         cfg=get_radar_config(map_name),
     )
 

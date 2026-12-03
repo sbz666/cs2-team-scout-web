@@ -3,6 +3,7 @@
 from collections import Counter
 from pathlib import Path
 from math import log
+from observed_surface import observed_surfaces, paint_observed
 from report_evidence import LEVELS, local_radar, radar_floor
 from PIL import Image, ImageDraw
 from map_zones import get_radar_config
@@ -125,12 +126,10 @@ def render_cohort(st, demos, profile, lang):
             with Image.open(radar) as src:
                 image.alpha_composite(src.convert("RGBA").resize(image.size))
         else:
-            grid = ImageDraw.Draw(image)
-            for xy in range(64, 1024, 64):
-                grid.line((xy, 0, xy, 1024), fill="#283440")
-                grid.line((0, xy, 1024, xy), fill="#283440")
-            st.caption(t("实测坐标网格。此地图或楼层暂无已核实底图。",
-                         "Measured coordinate grid. No verified artwork for this map or level."))
+            surfaces = observed_surfaces(map_name, (r for demo,_ in matches for r in demo["rounds"]))
+            paint_observed(image, surfaces.get(floor or "upper"))
+            st.caption(t("底层路线取自所选比赛的实测位置；叠加颜色按当前筛选统计。",
+                         "Background routes use observed positions from the selected matches; colors reflect the active filters."))
         overlay = Image.new("RGBA", image.size)
         draw = ImageDraw.Draw(overlay)
         palette = [

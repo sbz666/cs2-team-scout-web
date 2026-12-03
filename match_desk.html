@@ -123,6 +123,8 @@ const isUtility = k => /detonate|startburn/.test(k);
 const radar = new Image();
 if (data.radar) radar.src = data.radar;
 let floor = 'upper';
+let numberedReplayLabels = false;
+let selectedReplayPlayer = null;
 const usingArtwork = () => Boolean(data.radar && (!data.levels || floor === 'upper'));
 const onFloor = z => !data.levels || (Number.isFinite(z) && z >= data.levels[0] && z <= data.levels[2] && (z < data.levels[1] ? 'lower' : 'upper') === floor);
 
@@ -141,7 +143,10 @@ function canvas(parent) {
     return null
   }
   if (!usingArtwork()) {
-    el('p', tr('实测坐标网格。此地图或楼层暂无已核实底图。','Measured coordinate grid. No verified artwork for this map or level.'), parent).className = 'meta';
+    const summary = data.observed?.[floor]
+      ? tr('Demo 实测活动图 · 展示采样区域、通行记录与已识别点位；该楼层暂无获准底图。','Demo activity map · observed positions, transitions and callouts. Licensed artwork is unavailable for this level.')
+      : tr('此地图或楼层没有可绘制的实测位置。','No plottable recorded positions for this map or level.');
+    el('p',summary,parent).className = 'meta';
   }
   if (data.licensed_radar && usingArtwork()) {
     const note = el('p', tr('自绘战术底图 · ', 'Illustrated tactical map · '), parent);
@@ -165,22 +170,101 @@ function uv(x, y) {
   return [(x - data.cfg.pos_x) / data.cfg.scale, (data.cfg.pos_y - y) / data.cfg.scale]
 }
 
-function drawSurface(g) {
-  if (usingArtwork()) {
-    g.drawImage(radar, 0, 0, 1024, 1024);
-    return;
-  }
+const surfaceCache = new Map();
+function measuredSurface() {
+  const key = [floor, lang].join('-');
+  if (surfaceCache.has(key)) return surfaceCache.get(key);
+  const image = document.createElement('canvas');
+  image.width = image.height = 1024;
+  const g = image.getContext('2d');
   g.fillStyle = '#151a20';
   g.fillRect(0, 0, 1024, 1024);
-  g.strokeStyle = '#283440';
-  g.lineWidth = 1;
-  g.beginPath();
-  for (let xy = 64; xy < 1024; xy += 64) {
-    g.moveTo(xy, 0); g.lineTo(xy, 1024);
-    g.moveTo(0, xy); g.lineTo(1024, xy);
+  const observed = data.observed?.[floor];
+  if (observed) {
+    const size = observed.cell, mid = size / 2;
+    g.strokeStyle = '#526775';
+    g.lineWidth = 6;
+    g.lineCap = 'round';
+    g.beginPath();
+    for (const [ax, ay, bx, by] of observed.edges) {
+      g.moveTo(ax * size + mid, ay * size + mid);
+      g.lineTo(bx * size + mid, by * size + mid);
+    }
+    g.stroke();
+    for (const [x, y, count] of observed.cells) {
+      g.fillStyle = count >= 4 ? '#3b525c' : '#2c3d46';
+      g.fillRect(x * size + 2, y * size + 2, size - 4, size - 4);
+    }
+    g.font = 'bold 15px system-ui';
+    const painted = [];
+    for (const [name, x, y] of observed.labels) {
+      const title = place(name);
+      const anchor = ['A', 'B', 'CTSpawn', 'TSpawn'].includes(name);
+      const w = Math.min(180, g.measureText(title).width + 12);
+      const left = Math.max(2, Math.min(1022 - w, x * size + mid));
+      const top = Math.max(2, Math.min(999, y * size + mid));
+      const box = {x:left, y:top, w, h:21};
+      if (painted.some(p => overlap(p, box))) continue;
+      g.fillStyle = anchor ? '#27454e' : '#141a20';
+      g.fillRect(left, top, w, 21);
+      g.fillStyle = anchor ? '#ffd079' : '#d6e4ed';
+      g.fillText(title, left + 6, top + 15, w - 12);
+      painted.push(box);
+    }
   }
-  g.stroke();
+  surfaceCache.set(key, image);
+  return image;
 }
+
+function drawSurface(g) {
+  g.drawImage(usingArtwork() ? radar : measuredSurface(), 0, 0, 1024, 1024);
+}
+
+function overlap(a, b) {
+  return a.x < b.x + b.w && a.x + a.w > b.x &&
+    a.y < b.y + b.h && a.y + a.h > b.y;
+}
+
+function drawPlayerLabels(g, markers, labelFor) {
+  const boxes = markers.map(p => ({x:p.x-8,y:p.y-8,w:16,h:16}));
+  const targets = [];
+  g.font = 'bold 16px system-ui';
+  for (const marker of markers) {
+    const label = labelFor(marker);
+    const w = Math.min(224, Math.ceil(g.measureText(label).width) + 14);
+    const h = 24;
+    const spots = [];
+    for (const gap of [12,25,42,66,100]) {
+      spots.push([marker.x+gap,marker.y-h/2],[marker.x-gap-w,marker.y-h/2],
+        [marker.x-w/2,marker.y+gap],[marker.x-w/2,marker.y-gap-h],
+        [marker.x+gap,marker.y+gap],[marker.x-gap-w,marker.y-gap-h]);
+    }
+    for (let y = 8; y < 998; y += 30) {
+      spots.push([8,y],[1016-w,y]);
+    }
+    const target = spots.map(([x,y])=>({x,y,w,h})).find(box =>
+      box.x >= 0 && box.y >= 0 && box.x+w <= 1024 && box.y+h <= 1024 &&
+      !boxes.some(other=>overlap(box,other)));
+    if (!target) continue;
+    boxes.push(target);
+    const {x,y}=target;
+    g.strokeStyle = marker.color;
+    g.lineWidth = 1;
+    g.beginPath();
+    g.moveTo(marker.x,marker.y);
+    g.lineTo(Math.max(x,Math.min(x+w,marker.x)),Math.max(y,Math.min(y+h,marker.y)));
+    g.stroke();
+    g.fillStyle = '#0b121c';
+    g.fillRect(x,y,w,h);
+    g.fillStyle = marker.color;
+    g.fillRect(x,y,3,h);
+    g.fillStyle = '#fff';
+    g.fillText(label,x+7,y+17,w-12);
+    targets.push({box:target, marker});
+  }
+  return targets;
+}
+
 
 function background(c) {
   const g = c.getContext('2d');
@@ -298,10 +382,21 @@ async function showReplay(c, r, version) {
     controls = el('div', null, c);
   controls.className = 'row';
   let clock;
+  let visibleMarkers = [];
+  let labelTargets = [];
+  const rosterBySide = {CT: new Set(), T: new Set()};
+  for (const [, positions] of stream) {
+    for (const p of positions) rosterBySide[p[1]].add(p[0]);
+  }
+  const slots = new Map();
+  for (const ids of Object.values(rosterBySide)) {
+    [...ids].sort((a,b)=>a-b).forEach((id,index)=>slots.set(id,index+1));
+  }
 
   function draw() {
     if (!cv) return;
     const g = background(cv);
+    visibleMarkers = [];
     g.save();
     g.translate(512, 512);
     g.scale(zoom, zoom);
@@ -317,8 +412,9 @@ async function showReplay(c, r, version) {
           const last = paths.get(p[0]),
             pos = uv(p[2], p[3]);
           if (last && sec - last.sec === 1) {
-            g.strokeStyle = p[1] === 'CT' ? '#6fcaff88' : '#ffaf4388';
-            g.lineWidth = 2;
+            const focused = selectedReplayPlayer === p[0];
+            g.strokeStyle = p[1] === 'CT' ? (focused ? '#6fcaff' : '#6fcaff70') : (focused ? '#ffaf43' : '#ffaf4370');
+            g.lineWidth = focused ? 4 : 2;
             g.beginPath();
             g.moveTo(...last.pos);
             g.lineTo(...pos);
@@ -349,10 +445,16 @@ async function showReplay(c, r, version) {
         g.lineTo(x + 17 * Math.cos(a), y + 17 * Math.sin(a));
         g.stroke()
       }
-      if (names) {
-        g.fillStyle = 'white';
-        g.font = 'bold 16px system-ui';
-        g.fillText(who(p[0]) + ' ' + (p[6] ?? '?') + ' HP · ' + (p[7] || '?'), x + 10, y)
+      const color = p[1] === 'CT' ? '#6fcaff' : '#ffb65a';
+      if (selectedReplayPlayer === p[0]) {
+        g.strokeStyle = '#fff';
+        g.lineWidth = 3;
+        g.beginPath(); g.arc(x,y,13,0,Math.PI*2); g.stroke();
+      }
+      const screenX = 512 + (x - 512) * zoom;
+      const screenY = 512 + (y - 512) * zoom;
+      if (screenX >= 0 && screenY >= 0 && screenX < 1024 && screenY < 1024) {
+        visibleMarkers.push({p,x:screenX,y:screenY,color});
       }
     }
     for (const e of r.events) {
@@ -382,27 +484,38 @@ async function showReplay(c, r, version) {
         g.fillText('C4', u + 8, v - 9)
       }
     }
-    g.restore()
+    g.restore();
+    labelTargets = names ? drawPlayerLabels(g, visibleMarkers, ({p}) =>
+      numberedReplayLabels ? p[1] + ' ' + slots.get(p[0]) : who(p[0])) : [];
   }
   if (cv) {
     if (usingArtwork()) await radar.decode();
     if (version !== epoch) return;
-    cv.onclick = ev => {
-      const box = cv.getBoundingClientRect(),
-        x = ((ev.clientX - box.left) * 1024 / box.width - 512) / zoom + 512,
-        y = ((ev.clientY - box.top) * 1024 / box.height - 512) / zoom + 512;
-      const ps = frameAt(stream, time)?.[1] || [];
-      const hit = ps.filter(p => onFloor(p[4])).map(p => {
-        const [u, v] = uv(p[2], p[3]);
-        return [Math.hypot(x - u, y - v), p]
-      }).sort((a, b) => a[0] - b[0])[0];
-      if (hit && hit[0] <= 18) {
-        const p = hit[1];
-        team = r[p[1]] || team;
-        player = data.roster[p[0]][0];
-        trail = true;
-        render()
+    function hitAt(event) {
+      const rect = cv.getBoundingClientRect();
+      const x = (event.clientX - rect.left) * 1024 / rect.width;
+      const y = (event.clientY - rect.top) * 1024 / rect.height;
+      const label = labelTargets.find(({box:b})=>x>=b.x && x<=b.x+b.w && y>=b.y && y<=b.y+b.h);
+      if (label) return label.marker;
+      let closest = null, distance = 18;
+      for (const marker of visibleMarkers) {
+        const d = Math.hypot(x - marker.x, y - marker.y);
+        if (d < distance) { closest = marker; distance = d; }
       }
+      return closest;
+    }
+    cv.onmousemove = event => {
+      const hit = hitAt(event);
+      cv.title = hit ? who(hit.p[0]) + ' · ' + (hit.p[6] ?? '?') + ' HP · ' + (hit.p[7] || '?') : '';
+      cv.style.cursor = hit ? 'pointer' : '';
+    };
+    cv.onmouseleave = () => { cv.title = ''; };
+    cv.onclick = event => {
+      const hit = hitAt(event);
+      if (!hit) return;
+      selectedReplayPlayer = selectedReplayPlayer === hit.p[0] ? null : hit.p[0];
+      trail = true;
+      draw();
     };
     const slider = el('input', null, controls);
     slider.type = 'range';
@@ -447,14 +560,17 @@ async function showReplay(c, r, version) {
       names = !names;
       draw()
     });
+    button(controls, tr('编号 / 姓名', 'Numbers / names'), () => {
+      numberedReplayLabels = !numberedReplayLabels;
+      names = true;
+      draw();
+    });
     button(controls, tr('道具', 'Utility'), () => {
       utility = !utility;
       draw()
     });
-    button(controls, '±', () => {
-      zoom = zoom === 1 ? 1.5 : 1;
-      draw()
-    });
+    button(controls, '−', () => { zoom = Math.max(1, zoom - 0.25); draw(); });
+    button(controls, '+', () => { zoom = Math.min(2.5, zoom + 0.25); draw(); });
     button(controls, '⛶', () => cv.requestFullscreen?.());
     seek(time);
     el('small', tr('每秒一次真实位置。连线仅连接相邻采样。',
