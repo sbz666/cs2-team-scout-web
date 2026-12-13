@@ -18,6 +18,12 @@ from match_desk import render_match
 from report_evidence import local_radar
 from cohort_heat import render_cohort
 
+if st.query_params.get("mode") == "pro-tactics":
+    from pro_tactics_app import main as run_pro_tactics
+
+    run_pro_tactics()
+    st.stop()
+
 st.set_page_config(
     page_title="CS2BZ AI Scout V3.1",
     page_icon="🎯",

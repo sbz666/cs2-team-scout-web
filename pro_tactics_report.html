@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="zh-Hans">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>CS2BZ PRO TACTICS</title>
+<style>
+:root{color-scheme:dark;--page:#101317;--panel:#191e24;--line:#38414a;--text:#f0f2f4;--muted:#c1c9d0;--gold:#ffa94f}
+*{box-sizing:border-box}body{margin:0;color:var(--text);background:var(--page);font:15px/1.65 "Microsoft YaHei",system-ui,sans-serif}
+main{max-width:1450px;margin:auto;padding:clamp(12px,3vw,32px)}h1,h2,h3,p{margin-block:0 .6em}h1{font-size:clamp(28px,5vw,46px);line-height:1.2}h2{font-size:clamp(22px,3vw,32px);line-height:1.3}h3{font-size:18px}
+button,select,input{font:inherit;color:inherit}button,select{border:1px solid var(--line);border-radius:6px;background:var(--panel);padding:6px 10px}button{cursor:pointer}button:hover,button[aria-pressed=true]{border-color:var(--gold);color:var(--gold)}:focus-visible{outline:2px solid var(--gold);outline-offset:2px}
+header{border-bottom:1px solid var(--line);margin-bottom:16px}.eyebrow,a{color:var(--gold)}.muted,small{color:var(--muted)}.toolbar{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0 14px;align-items:center}label{display:inline-flex;align-items:center;gap:6px;max-width:100%}select{max-width:100%}section{margin-block:18px}details{border-top:1px solid var(--line);padding-block:8px}summary{cursor:pointer;color:var(--muted)}
+table{width:100%;border-collapse:collapse;text-align:start;font-variant-numeric:tabular-nums}th,td{padding:8px;border-bottom:1px solid var(--line);text-align:left}.table-wrap{overflow:auto}.table-wrap table{min-width:640px}.panels{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,.85fr);gap:20px}.panel{min-width:0;padding:clamp(12px,2vw,22px);background:var(--panel);border-radius:8px;border:1px solid var(--line)}.steps{padding-inline-start:1.3em}.steps li{margin-block:8px}.evidence-time{white-space:nowrap}.round-button{margin:0 4px 4px 0}.good{color:#a6e1b4}.loss{color:#ffb7ae}.route{overflow-wrap:anywhere}canvas{display:block;width:100%;max-width:640px;aspect-ratio:1;background:#0b1015;border:1px solid var(--line);border-radius:6px}.scrubber{width:100%;accent-color:var(--gold)}.map-credit{margin-top:5px;font-size:12px}.scroll-evidence{max-height:340px;overflow:auto}.notice{border-left:2px solid var(--gold);padding:6px 10px;background:var(--panel)}[hidden]{display:none!important}@media(max-width:730px){.panels{grid-template-columns:minmax(0,1fr)}.toolbar label{flex-wrap:wrap}}
+</style>
+<main>
+<header><div class="toolbar"><span class="eyebrow">CS2BZ / PRO TACTICS</span><button id="language" type="button">English</button></div><h1 id="title"></h1><p id="sample" class="muted"></p></header>
+<div class="toolbar" id="views"></div>
+<div class="toolbar" id="filters"></div>
+<div class="toolbar" id="actions"></div>
+<p id="status" role="status" class="muted"></p>
+<div id="results"></div>
+<section id="details"></section>
+<input id="import" type="file" accept=".json,application/json" hidden>
+</main>
+<script type="application/json" id="research">__RESEARCH_JSON__</script>
+<script>
+__RESEARCH_JS__
+</script>
+</html>
