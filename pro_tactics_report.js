@@ -27,16 +27,43 @@ try {
   const value = JSON.parse(localStorage.getItem(storeKey) || "[]");
   if (Array.isArray(value)) saved = value.filter(item => Array.isArray(item?.rows)).slice(0, 60);
 } catch {}
+let playbookQuery = "";
+const bookDb = new Promise(resolve => {
+  try {
+    const request = indexedDB.open("cs2bz-pro-tactics",1);
+    request.onupgradeneeded = () => request.result.createObjectStore("settings");
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = request.onblocked = () => resolve(null);
+  } catch { resolve(null); }
+});
+
+function browserBook(db, mode, action) {
+  return new Promise((resolve,reject) => {
+    const transaction=db.transaction("settings",mode);
+    const request=action(transaction.objectStore("settings"));
+    transaction.oncomplete=()=>resolve(request.result);
+    transaction.onerror=transaction.onabort=()=>reject(transaction.error);
+  });
+}
+
+async function persistSaved(next) {
+  const db=await bookDb;
+  if (db) await browserBook(db,"readwrite",store=>store.put(next,"playbook"));
+  else localStorage.setItem(storeKey,JSON.stringify(next));
+  saved=next;
+}
 const requestedView = data.view || params.get("view");
-let view = ["ranking","attack","defence","pistol","economy","replay","playbook"].includes(requestedView) ? requestedView : "ranking";
-let filters = {map:"", match:"", lineup:"", economy:"", from:"", to:"", order:"wins"};
+let view = ["ranking","attack","defence","pistol","economy","replay","comparison","playbook"].includes(requestedView) ? requestedView : "ranking";
+let filters = {map:"", match:"", lineup:"", economy:"", side:"", from:"", to:"", order:"lower"};
+let compareTeams = [];
 let detail = null;
 let stopPlayback = () => {};
 const words = (dictionary, value) => dictionary[value] ? tr(...dictionary[value]) : value || "—";
 const mapName = value => value.replace(/^de_/, "").replace(/^./, first => first.toUpperCase());
 const mapPlace = value => language === "zh" && value ? data.places?.[value.toLowerCase().replace(/[^a-z0-9]/g, "")] || value : value || "—";
 const seconds = value => Number.isFinite(value) ? value.toFixed(1).replace(/\.0$/, "") + "s" : "—";
-const cellKey = row => JSON.stringify([row.map,row.side,row.economy,row.enemy_economy,row.kind,row.site]);
+const teamOf = match => match?.teams?.[match.target]?.name || match?.target || "—";
+const cellKey = row => JSON.stringify([teamOf(matchOf(row.match)),row.map,row.side,row.economy,row.enemy_economy,row.kind,row.site]);
 const matchOf = id => data.matches.find(entry => entry.id === id);
 const indexOf = id => data.matches.findIndex(entry => entry.id === id) + 1;
 const matchLabel = match => tr("比赛", "Match") + " " + indexOf(match.id) + " · " + mapName(match.map) + (match.date ? " · " + match.date : "");
@@ -134,7 +161,11 @@ function measure(rows) {
   const wins = rows.filter(row => row.won === true).length;
   const losses = rows.filter(row => row.won === false).length;
   const timed = rows.map(row => row.execute).filter(Number.isFinite);
-  return {wins,losses,n:wins+losses,rate: wins+losses ? wins/(wins+losses) : 0,
+  const n = wins + losses;
+  const rate = n ? wins / n : 0;
+  const z = 1.96;
+  const lower = n ? (rate + z*z/(2*n) - z*Math.sqrt((rate*(1-rate)+z*z/(4*n))/n))/(1+z*z/n) : 0;
+  return {wins,losses,n,rate,lower:Math.max(0,lower),
     mean:timed.length ? timed.reduce((a,b) => a+b,0)/timed.length : null};
 }
 
@@ -147,6 +178,7 @@ function filteredRows() {
   return data.rounds.filter(r => eligibleDates.has(r.match) &&
     (!filters.map || r.map === filters.map) && (!filters.match || r.match === filters.match) &&
     (!filters.lineup || r.lineup === filters.lineup) &&
+    (!filters.side || r.side === filters.side) &&
     (!filters.economy || (filters.economy === "antieco" ? r.economy === "full" && r.enemy_economy === "eco"
       : filters.economy === "underdog" ? Number.isFinite(r.own_value) && Number.isFinite(r.enemy_value) && r.enemy_value-r.own_value >= 1200
       : r.economy === filters.economy)) &&
@@ -165,9 +197,10 @@ function renderFilters() {
     selector(tr("地图","Map"), [["",all], ...Object.keys(data.maps).map(name => [name,mapName(name)])], filters.map, value => byKey("map",value)),
     selector(tr("比赛 / 日期","Match / date"), [["",all], ...data.matches.map(m => [m.id,matchLabel(m)])], filters.match, value => byKey("match",value)),
     selector(tr("五人阵容","Lineup"), [["",all], ...pairs], filters.lineup, value => byKey("lineup",value)),
+    selector(tr("阵营","Side"), [["",all],["T","T"],["CT","CT"]], filters.side, value => byKey("side",value)),
     selector(tr("经济","Buy"), [["",all], ...Object.keys(buys).map(name => [name,words(buys,name)]),
       ["antieco",tr("反 ECO 条件","Anti-eco matchup")],["underdog",tr("装备劣势 ≥ $1,200 / 人","Equipment deficit ≥ $1,200/player")]], filters.economy, value => byKey("economy",value)),
-    selector(tr("排序","Sort"), [["wins",tr("获胜次数","Wins")],["n",tr("使用次数","Uses")],
+    selector(tr("排序","Sort"), [["lower",tr("按样本校正后的胜率","Sample-adjusted win rate")],["wins",tr("获胜次数","Wins")],["n",tr("使用次数","Uses")],
       ["rate",tr("样本内胜率","Sample win rate")]], filters.order, value => byKey("order",value)));
   if (data.matches.some(match => match.date)) {
     $("filters").append(dateFilter(tr("起始日期","From"),"from",byKey),dateFilter(tr("截止日期","To"),"to",byKey));
@@ -184,7 +217,8 @@ function render() {
     `${data.matches.length} 场地图记录 · ${counted.length} 个有确认结果的有效回合 · ${counted.filter(r => r.won).length} 胜`,
     `${data.matches.length} map records · ${counted.length} valid rounds with known results · ${counted.filter(r => r.won).length} wins`);
   const views = {ranking:["拿分战术","Tactic ranking"],attack:["T 方进攻","T attack"],defence:["CT 方防守","CT defence"],
-    pistol:["手枪局","Pistols"],economy:["经济局","Economy"],replay:["逐回合回放","Round replay"],playbook:["我的战术手册","My playbook"]};
+    pistol:["手枪局","Pistols"],economy:["经济局","Economy"],replay:["逐回合回放","Round replay"],
+    comparison:["战队对比","Team comparison"],playbook:["我的战术手册","My playbook"]};
   $("views").replaceChildren(...Object.entries(views).map(([key, labels]) => {
     const item = button(tr(...labels), () => { view = key; detail = null; render(); });
     item.setAttribute("aria-pressed", key === view);
@@ -193,14 +227,19 @@ function render() {
   renderFilters();
   $("actions").replaceChildren(
     button(tr("导出研究 JSON","Export research JSON"), () => download("cs2bz-research.json",JSON.stringify(data),"application/json")),
-    button(tr("导入研究 JSON","Import research JSON"), () => $("import").click()),
+    button(tr("合并研究 JSON","Merge research JSON"), () => $("import").click()),
     button(tr("导出个人手册","Export playbook"), exportPlaybook)
+  );
+  if (view === "playbook") $("actions").append(
+    button(tr("备份手册 JSON","Back up playbook JSON"),()=>download("cs2bz-playbook.json",
+      JSON.stringify({schema:"cs2bz-playbook-v2",entries:saved}),"application/json"))
   );
   const root = $("results");
   root.replaceChildren();
   $("details").replaceChildren();
   const rows = filteredRows();
   if (view === "playbook") renderSaved(root);
+  else if (view === "comparison") renderComparison(root, rows);
   else if (view === "replay") renderRoundIndex(root, rows);
   else renderRanking(root, rows);
   if (detail) renderDetail(detail.rows,detail.index);
@@ -227,16 +266,52 @@ function renderRanking(root, rows) {
   const output = grouped.map(group => {
     const first = group.samples[0];
     const open = button(titleOf(first), () => openDetail(group.samples,0));
-    const context = node("div",mapName(first.map)+" · "+first.side+" · "+buyLabel(first));
+    const context = node("div",teamOf(matchOf(first.match))+" · "+mapName(first.map)+" · "+first.side+" · "+buyLabel(first));
     const variants = [...new Set(group.samples.map(r => r.routes.join(" / ")).filter(Boolean))];
     if (variants.length) context.append(node("div",variants.join(" · "),"muted"));
     return [open,context,group.n,group.wins,group.losses,
-      `${Math.round(group.rate*100)}%` + (group.n < 3 ? tr(" · 小样本"," · Small sample") : ""),
+      `${Math.round(group.rate*100)}%` + (group.n === 1 ? tr(" · 单回合"," · Single round") : group.n < 5 ? tr(" · 小样本"," · Small sample") : ""),
+      `${Math.round(group.lower*100)}%`,
       seconds(group.mean)];
   });
   root.append(table(
     [tr("战术","Tactic"),tr("地图 / 阵营 / 双方经济","Map / side / buys"),tr("使用","Uses"),
-      tr("胜","W"),tr("负","L"),tr("样本内胜率","Sample win rate"),tr("平均识别时点","Mean signature time")], output));
+      tr("胜","W"),tr("负","L"),tr("样本内胜率","Sample win rate"),
+      tr("95% Wilson 下界","95% Wilson lower bound"),tr("平均识别时点","Mean signature time")], output));
+}
+
+function renderComparison(root, rows) {
+  const teams = [...new Set(data.matches.map(teamOf))];
+  if (teams.length < 2) {
+    root.append(node("p",tr("合并另一支战队的研究 JSON 后即可对比。","Merge a research JSON for a second team to compare."),"notice"));
+    return;
+  }
+  if (!compareTeams.length) compareTeams = teams.slice(0,2);
+  const options = node("div","","toolbar");
+  for (const team of teams) {
+    options.append(checkbox(team,compareTeams.includes(team),on => {
+      if (on && compareTeams.length >= 3) { render(); return; }
+      compareTeams = on ? [...compareTeams,team] : compareTeams.filter(value => value !== team);
+      render();
+    }));
+  }
+  root.append(options,node("p",tr(
+    "请选择同一地图和阵营。对手、比赛日期与样本量会影响结果。下表分母仅包含有相应证据的回合。",
+    "Choose the same map and side. Opponents, match dates and sample sizes affect comparisons. Denominators include only rounds with the relevant evidence."),"muted"));
+  const sample = compareTeams.map(team => rows.filter(r => r.valid && r.won !== null && teamOf(matchOf(r.match)) === team));
+  const fraction = (rounds, test) => rounds.length ? `${rounds.filter(test).length}/${rounds.length}` : "—";
+  const stats = [
+    [tr("选中范围回合","Rounds in scope"), r => r.length],
+    [tr("胜场","Round wins"), r => fraction(r, row => row.won)],
+    [tr("A 区进攻","A attacks"), r => fraction(r.filter(x=>x.side==="T" && ["A","B"].includes(x.site)), x=>x.site==="A")],
+    [tr("B 区进攻","B attacks"), r => fraction(r.filter(x=>x.side==="T" && ["A","B"].includes(x.site)), x=>x.site==="B")],
+    [tr("手枪局获胜","Pistol wins"), r => fraction(r.filter(x=>x.economy==="pistol"), x=>x.won)],
+    [tr("全起局获胜","Full-buy wins"), r => fraction(r.filter(x=>x.economy==="full"), x=>x.won)],
+    [tr("拿到首杀后获胜","Wins after opening kill"), r => fraction(r.filter(x=>x.kills[0]?.ours), x=>x.won)],
+    [tr("平均执行识别时间","Mean signature time"), r => seconds(measure(r).mean)],
+  ];
+  if (compareTeams.length >= 2) root.append(table([tr("指标","Measure"),...compareTeams],
+    stats.map(([label,value]) => [label,...sample.map(value)])));
 }
 
 function renderRoundIndex(root, rows) {
@@ -248,12 +323,12 @@ function renderRoundIndex(root, rows) {
     rows.map(r => [matchLabel(matchOf(r.match)),button("R"+r.round, () => openDetail([r],0)),titleOf(r),r.side+" · "+buyLabel(r),result(r)])));
 }
 
-function save(rows) {
+async function save(rows) {
   const key = JSON.stringify([data.team,cellKey(rows[0]),rows.map(r => [r.match,r.round])]);
   if (saved.some(entry => entry.key === key)) { setStatus(tr("已收藏","Already saved")); return; }
   const next = [...saved,{key,team:data.team,rows,matches:data.matches.filter(m => rows.some(r => r.match === m.id)),
-    maps:{[rows[0].map]:data.maps[rows[0].map]}}].slice(-60);
-  try { localStorage.setItem(storeKey,JSON.stringify(next)); saved=next; setStatus(tr("已收藏到本浏览器","Saved to this browser")); }
+    maps:{[rows[0].map]:data.maps[rows[0].map]}}];
+  try { await persistSaved(next); setStatus(tr("已收藏到本浏览器","Saved to this browser")); }
   catch { setStatus(tr("浏览器存储不可用或已满，可先导出报告。","Storage is unavailable or full. Export the report to keep a copy.")); }
 }
 
@@ -262,22 +337,62 @@ function renderSaved(root) {
     root.append(node("p",tr("在战术详情中收藏，便可在这里按地图查看。","Save a tactic from its detail view to find it here by map."),"notice"));
     return;
   }
-  const maps = [...new Set(saved.map(entry => entry.rows[0]?.map).filter(Boolean))].sort();
+  const query=node("input");
+  query.type="search";query.placeholder=tr("地图、战队、标签或笔记","Map, team, tag or notes");
+  query.setAttribute("aria-label",tr("搜索战术手册","Search playbook"));
+  query.value=playbookQuery;
+  const results=node("div");
+  root.append(query,results);
+  query.oninput=()=>{playbookQuery=query.value;renderList();};
+  const renderList=()=>{
+  results.replaceChildren();
+  const terms=playbookQuery.trim().toLowerCase();
+  const found=saved.filter(entry=>[
+    entry.team,entry.rows[0]?.map,entry.rows[0]?.side,entry.rows[0]?.economy,entry.folder,entry.tags,entry.notes
+  ].join(" ").toLowerCase().includes(terms));
+  const maps = [...new Set(found.map(entry => entry.rows[0]?.map).filter(Boolean))].sort();
   for (const map of maps) {
-    root.append(node("h3",mapName(map)));
-    for (const entry of saved.filter(item => item.rows[0].map === map)) {
-      root.append(button(entry.team+" · "+titleOf(entry.rows[0]), () => {
+    results.append(node("h3",mapName(map)));
+    for (const entry of found.filter(item => item.rows[0].map === map)) {
+      const item=node("details");
+      item.append(node("summary",entry.team+" · "+titleOf(entry.rows[0])));
+      item.append(button(tr("查看战术","Open tactic"), () => {
         data = {...data,matches:[...new Map([...data.matches,...entry.matches].map(match => [match.id,match])).values()],
           maps:{...data.maps,...entry.maps}};
         openDetail(entry.rows,0);
       }));
+      const controls=node("div","","toolbar");
+      const fields=[
+        ["folder",tr("文件夹","Folder")],["tags",tr("标签","Tags")],["notes",tr("笔记","Notes")],
+      ].map(([key,label])=>{
+        const wrapper=node("label",label);
+        const input=node("input");
+        input.value=entry[key] || "";input.maxLength=key==="notes" ? 500 : 80;
+        wrapper.append(input);controls.append(wrapper);
+        return [key,input];
+      });
+      let progress=entry.progress || "learn";
+      controls.append(selector(tr("学习进度","Practice status"),[["learn",tr("待学习","To learn")],
+        ["practice",tr("待练习","To practice")],["mastered",tr("已掌握","Mastered")]],progress,value=>progress=value));
+      controls.append(button(tr("保存笔记","Save notes"),async()=>{
+        try {
+          const metadata=Object.fromEntries(fields.map(([key,input])=>[key,input.value.trim()]));
+          await persistSaved(saved.map(entryToSave=>entryToSave.key===entry.key ? {...entryToSave,...metadata,progress} : entryToSave));
+          setStatus(tr("战术手册已更新","Playbook updated"));
+        } catch { setStatus(tr("无法保存笔记","Unable to save notes")); }
+      }));
+      item.append(controls);
+      results.append(item);
     }
   }
+  };
+  renderList();
 }
 
 function exportPlaybook() {
   if (!saved.length) { setStatus(tr("战术手册为空","The playbook is empty")); return; }
-  const contents = saved.map(item => item.rows.map(r => notes(r,item.team)).join("\n\n")).join("\n\n");
+  const contents = saved.map(item => [item.folder,item.tags,item.notes,
+    item.rows.map(r => notes(r,item.team)).join("\n\n")].filter(Boolean).join("\n\n")).join("\n\n");
   download("cs2bz-playbook.md",contents,"text/markdown");
 }
 
@@ -336,7 +451,8 @@ function renderDetail(rows,index) {
   if (row.routes.length) panel.append(node("p",tr("本回合路线或阵型 ","This round’s route or formation ") + row.routes.join(" / "),"muted"));
   const actions = node("div","","toolbar");
   actions.append(button(tr("收藏到手册","Save to playbook"), () => save(rows)),
-    button(tr("导出教学 Markdown","Export lesson Markdown"), () => download("cs2bz-tactic.md",notes(row),"text/markdown")));
+    button(tr("导出教学 Markdown","Export lesson Markdown"), () => download("cs2bz-tactic.md",notes(row),"text/markdown")),
+    button(tr("导出战术板草稿","Export board draft"), () => exportBoard(row)));
   panel.append(actions);
   const rounds = node("div","","toolbar");
   rows.forEach((r,i) => {
@@ -386,6 +502,46 @@ function renderDetail(rows,index) {
   const lesson = node("ol","","steps");
   lesson.append(...row.players.map((player,i) => node("li",drill(row,player,i))));
   teaching.append(lesson);
+  const training = node("details");
+  const plan = node("ol","","steps");
+  const fillPlan = duration => {
+    const stages = [["定角色与走位","Roles and routes",.2],["练道具及补位","Utility and spacing",.2],
+      ["完整执行与残局","Full executions and late rounds",.4],["复盘并记录失误","Review and record errors",.2]];
+    plan.replaceChildren(...stages.map(([cn,en,ratio]) => node("li",tr(cn,en)+" · "+duration*ratio+" min")));
+  };
+  training.append(node("summary",tr("生成五人练习计划","Five-player practice plan")),
+    selector(tr("训练时长","Duration"),[15,30,45,60].map(n=>[n,n+" min"]),30,fillPlan),plan);
+  fillPlan(30);
+  const practiceKey="cs2bz-tactics-practice-"+JSON.stringify([match.demoId || match.id,match.target,row.round]);
+  let previous={};
+  try { previous=JSON.parse(localStorage.getItem(practiceKey) || "{}") || {}; } catch {}
+  const record=node("div","","toolbar");
+  const fields=[["attempts",tr("练习次数","Attempts")],["success",tr("成功次数","Successes")],
+    ["utility",tr("道具失误","Utility errors")],["sync",tr("同步失误","Timing errors")],
+    ["note",tr("改进记录","Review notes")]].map(([key,label])=>{
+      const wrapper=node("label",label);
+      const field=node("input");
+      field.type=key==="note" ? "text" : "number";
+      field.value=previous[key] ?? "";
+      field.min=0;field.max=999;field.maxLength=500;
+      wrapper.append(field);record.append(wrapper);
+      return [key,field];
+    });
+  record.append(button(tr("记录练习","Save practice"),()=>{
+    if (fields.some(([,input])=>!input.checkValidity())) {
+      setStatus(tr("请检查练习次数。","Check the training counts.")); return;
+    }
+    const entry=Object.fromEntries(fields.map(([key,input])=>[key,input.value]));
+    if (Number(entry.success)>Number(entry.attempts)) {
+      setStatus(tr("成功次数须小于或等于练习次数。","Successes cannot exceed attempts.")); return;
+    }
+    try {
+      localStorage.setItem(practiceKey,JSON.stringify(entry));
+      setStatus(tr("已记录练习。","Practice saved."));
+    } catch { setStatus(tr("浏览器无法保存记录。","Browser could not save the record.")); }
+  }));
+  training.append(record);
+  teaching.append(training);
   const players = node("details");
   players.append(node("summary",tr("五人开局、路线与终点","Lineup, routes and final positions")),
     table([tr("选手","Player"),tr("开局","Start"),tr("移动路线","Route"),tr("末次记录","Last"),tr("投掷 / 补枪","Throws / trades")],
@@ -399,10 +555,29 @@ function renderDetail(rows,index) {
   panel.append(events);
 }
 
+function exportBoard(row) {
+  const objects = [];
+  const frame = row.frames.find(([,players]) => players.some(p => p[1] === row.side));
+  for (const [id,,x,y,floor] of frame?.[1].filter(p => p[1] === row.side && !p[4]) || []) {
+    const player = row.players.findIndex(p => p.id === id)+1;
+    if (!player) continue;
+    objects.push({tool:"player",x,y,label:String(player)});
+    for (let index=1;index<row.frames.length;index++) {
+      const [t,players] = row.frames[index], [past,others] = row.frames[index-1];
+      if (t-past > 1.2) continue;
+      const from = others.find(p=>p[0]===id && !p[4]), to = players.find(p=>p[0]===id && !p[4]);
+      if (from && to) objects.push({tool:"route",x:from[2],y:from[3],x2:to[2],y2:to[3]});
+    }
+  }
+  const document = {schema:"cs2bz-board-v2",map:row.map,side:row.side,objects:objects.slice(0,800),
+    name:titleOf(row),source:"private",round:row.round,notes:notes(row)};
+  download("cs2bz-board.json",JSON.stringify(document),"application/json");
+}
+
 function renderReplay(row,panel) {
   subheading(tr("2D 回放","2D replay"),panel);
   const map = data.maps[row.map];
-  if (!map?.radar || !row.frames.some(frame => frame[1].length)) {
+  if (!row.frames.some(frame => frame[1].length)) {
     panel.append(node("p",tr("缺少获准底图、校准或实测坐标，暂不绘制此回合。","A licensed radar, calibration or position samples are missing for this round."),"notice"));
     return;
   }
@@ -412,7 +587,7 @@ function renderReplay(row,panel) {
   canvas.setAttribute("role","img");
   const context = canvas.getContext("2d");
   const radar = new Image();
-  if (/^data:image\/(?:png|jpeg|webp);base64,[a-z0-9+/=]+$/i.test(map.radar)) radar.src = map.radar;
+  if (/^data:image\/(?:png|jpeg|webp);base64,[a-z0-9+/=]+$/i.test(map?.radar || "")) radar.src = map.radar;
   const controls = node("div","","toolbar");
   const phase = node("div","","toolbar");
   const slider = node("input","","scrubber");
@@ -420,23 +595,33 @@ function renderReplay(row,panel) {
   slider.setAttribute("aria-label",tr("回合进度","Round progress"));
   const status = node("p","","muted");
   let current=0, speed=1, zoom=1, opponent=false, names=true, trail="", timer=0, playing=false;
+  let floor=0, drag=null, offsetX=0, offsetY=0, showTrails=true, showUtility=true;
   const palette=["#ffbb5d","#ffe99b","#ff9ea2","#b9e694","#d8b9ff"];
   const playerColors = new Map(row.players.map((p,i) => [p.id,palette[i%palette.length]]));
   const color = (id,side) => side === row.side ? playerColors.get(id) || "#ffbb5d" : "#7ab6ef";
   function draw() {
     context.setTransform(1,0,0,1,0,0);
     context.clearRect(0,0,1024,1024);
-    context.translate(512,512); context.scale(zoom,zoom); context.translate(-512,-512);
-    if (radar.naturalWidth) context.drawImage(radar,0,0,1024,1024);
+    context.translate(512+offsetX,512+offsetY); context.scale(zoom,zoom); context.translate(-512,-512);
+    if (!floor && radar.naturalWidth) context.drawImage(radar,0,0,1024,1024);
+    else {
+      context.strokeStyle="#263643"; context.lineWidth=1;
+      for (let cell=0;cell<=1024;cell+=64) {
+        context.beginPath();
+        context.moveTo(cell,0);context.lineTo(cell,1024);
+        context.moveTo(0,cell);context.lineTo(1024,cell);context.stroke();
+      }
+    }
     const previous = row.frames.filter(f => f[0]<=current);
-    const visible = player => (opponent || player[1] === row.side) && (!trail || trail === player[0] || player[1] !== row.side);
-    for (const [identifier, targetColor] of playerColors) {
+    const visible = player => (player[4] || 0) === floor && (opponent || player[1] === row.side)
+      && (!trail || trail === player[0] || player[1] !== row.side);
+    for (const [identifier, targetColor] of showTrails ? playerColors : []) {
       if (trail && trail !== identifier) continue;
       context.strokeStyle = targetColor;context.lineWidth=3;
       let last=null;
       context.beginPath();
       for (const [t, ps] of previous) {
-        const player=ps.find(p => p[0] === identifier);
+        const player=ps.find(p => p[0] === identifier && visible(p));
         if (!player) { last=null; continue; }
         if (last !== null && t-last<=1.2) context.lineTo(player[2],player[3]);
         else context.moveTo(player[2],player[3]);
@@ -445,31 +630,48 @@ function renderReplay(row,panel) {
       context.stroke();
     }
     for (const u of row.utility) {
-      if (!u.xy || u.t>current || current-u.t>4 || (!opponent && !u.ours)) continue;
+      if (!showUtility || !u.xy || (u.xy[2] || 0) !== floor || u.t>current || current-u.t>4 || (!opponent && !u.ours)) continue;
       const fill={smoke:"#dedede",flash:"#fff5a0",fire:"#ff8118",he:"#ff6565"}[u.kind] || "white";
-      context.beginPath();context.arc(...u.xy,12,0,Math.PI*2);
+      context.beginPath();context.arc(u.xy[0],u.xy[1],12,0,Math.PI*2);
       if (u.phase === "effect") { context.fillStyle=fill; context.fill(); }
       else { context.strokeStyle=fill; context.lineWidth=4; context.stroke(); }
     }
     for (const k of row.kills) {
-      if (!k.xy || k.t>current || current-k.t>4) continue;
+      if (!k.xy || (k.xy[2] || 0) !== floor || k.t>current || current-k.t>4) continue;
       context.fillStyle="#ff5454";context.fillRect(k.xy[0]-6,k.xy[1]-6,12,12);
     }
     const plantPosition = row.plant_xy?.[0];
-    if (plantPosition && row.plant?.[0] <= current) {
+    if (plantPosition && (plantPosition[2] || 0) === floor && row.plant?.[0] <= current) {
       context.fillStyle = "#ffda75";
       context.fillRect(plantPosition[0]-6,plantPosition[1]-6,12,12);
     }
     const last = previous.at(-1);
     if (last && current-last[0]<1.3) {
+      const labels = [];
       for (const p of last[1].filter(visible)) {
         if (row.kills.some(k => k.vid === p[0] && k.t<=current && k.t>=last[0])) continue;
         context.fillStyle=color(p[0],p[1]);context.beginPath();context.arc(p[2],p[3],9,0,Math.PI*2);context.fill();
-        if (names) { context.font="20px system-ui"; context.strokeStyle="#101010";context.lineWidth=4;
-          const name=row.names[p[0]] || p[0];context.strokeText(name,p[2]+12,p[3]);context.fillText(name,p[2]+12,p[3]); }
+        if (Number.isFinite(p[5])) {
+          const angle=p[5]*Math.PI/180;
+          context.strokeStyle=context.fillStyle;context.lineWidth=3;
+          context.beginPath();context.moveTo(p[2],p[3]);context.lineTo(p[2]+20*Math.cos(angle),p[3]-20*Math.sin(angle));context.stroke();
+        }
+        const index = row.players.findIndex(player => player.id === p[0]);
+        const name = names ? row.names[p[0]] || p[0] : index < 0 ? p[1] : String(index+1);
+        context.font="20px system-ui"; context.strokeStyle="#101010";context.lineWidth=4;
+        const width=context.measureText(name).width;
+        const x=Math.max(4,Math.min(1018-width,p[2]+12));
+        const candidates=[0,-22,22,-44,44,-66,66].map(delta=>p[3]+delta);
+        const y=candidates.find(line=>line>20 && line<1010 && !labels.some(box=>
+          Math.abs(box.y-line)<21 && x<box.x+box.width+4 && box.x<x+width+4));
+        if (y !== undefined) {
+          labels.push({x,y,width});context.strokeText(name,x,y);context.fillText(name,x,y);
+        }
       }
     }
-    slider.value=current;status.textContent=seconds(current)+" / "+seconds(row.end);
+    slider.value=current;
+    status.textContent=seconds(current)+" / "+seconds(row.end)
+      + (floor || !radar.naturalWidth ? tr(" · 校准坐标网格，无授权底图"," · Calibrated grid, no licensed radar") : "");
   }
   const play=button(tr("播放","Play"),() => {
     if (playing) { pause();return; }
@@ -485,11 +687,30 @@ function renderReplay(row,panel) {
   });
   function pause(){playing=false;cancelAnimationFrame(timer);play.textContent=tr("播放","Play");}
   stopPlayback=pause;
-  controls.append(play,selector(tr("倍速","Speed"),[[.5,"0.5×"],[1,"1×"],[2,"2×"],[4,"4×"]],1,value=>speed=+value),
+  controls.append(play,selector(tr("倍速","Speed"),[[.25,"0.25×"],[.5,"0.5×"],[1,"1×"],[2,"2×"],[4,"4×"]],1,value=>speed=+value),
+    button(tr("回到开局","Restart"),()=>{pause();current=0;draw();}),
+    button(tr("下一采样","Next sample"),()=>{pause();current=row.frames.find(f=>f[0]>current)?.[0] ?? row.end;draw();}),
+    checkbox(tr("显示路线","Routes"),true,value=>{showTrails=value;draw();}),
+    checkbox(tr("显示道具","Utility"),true,value=>{showUtility=value;draw();}),
     checkbox(tr("显示对手","Opponents"),false,value=>{opponent=value;draw();}),
     checkbox(tr("显示昵称","Names"),true,value=>{names=value;draw();}),
     selector(tr("选手路线","Player route"),[["",tr("全队","All")],...row.players.map(p=>[p.id,p.name])],"",value=>{trail=value;draw();}),
     button("−",()=>{zoom=Math.max(1,zoom-.25);draw();}),button("+",()=>{zoom=Math.min(2.5,zoom+.25);draw();}));
+  if (map?.floors === 2) controls.append(selector(tr("楼层","Floor"),[[0,tr("上层","Upper")],
+    [1,tr("下层 · 网格","Lower · grid")]],0,value=>{floor=+value;draw();}));
+  if (document.fullscreenEnabled) controls.append(button(tr("全屏","Fullscreen"),()=>{
+    if (document.fullscreenElement) document.exitFullscreen().catch(()=>{});
+    else canvas.requestFullscreen().catch(()=>{});
+  }));
+  canvas.style.touchAction="none";
+  canvas.onpointerdown=event=>{drag=[event.clientX,event.clientY,offsetX,offsetY];canvas.setPointerCapture(event.pointerId);};
+  canvas.onpointermove=event=>{
+    if (!drag) return;
+    const scale=1024/canvas.getBoundingClientRect().width;
+    offsetX=Math.max(-600,Math.min(600,drag[2]+(event.clientX-drag[0])*scale));
+    offsetY=Math.max(-600,Math.min(600,drag[3]+(event.clientY-drag[1])*scale));draw();
+  };
+  canvas.onlostpointercapture=()=>{drag=null;};
   slider.oninput=()=>{current=Number(slider.value);draw();};
   for (const [label,t] of [[tr("开局","Open"),0],[tr("控图","Control"),15],[tr("执行","Execute"),row.execute],
     [tr("下包","Plant"),row.plant?.[0]],[tr("残局","Late round"),Math.max(0,row.end-10)]]) {
@@ -502,9 +723,11 @@ function renderReplay(row,panel) {
   const license=node("a","CC BY 4.0");
   license.href="https://creativecommons.org/licenses/by/4.0/";
   const attribution=node("p","","map-credit muted");
-  attribution.append(tr("雷达底图 ","Radar artwork by "),credit," · ",license,
-    map.upperOnly ? tr(" · 仅显示有授权底图的上层"," · licensed upper floor only") : "");
-  panel.append(attribution);
+  if (radar.src) {
+    attribution.append(tr("雷达底图 ","Radar artwork by "),credit," · ",license,
+      map?.upperOnly ? tr(" · 授权底图为上层"," · licensed artwork covers the upper floor") : "");
+    panel.append(attribution);
+  }
   draw();
   return second => {
     if (!Number.isFinite(second)) return;
@@ -522,16 +745,54 @@ $("import").onchange = async event => {
   try {
     if (file.size > 30*1024*1024) throw new Error("Size limit");
     const value = JSON.parse(await file.text());
+    if (value.schema==="cs2bz-playbook-v2") {
+      if (!Array.isArray(value.entries) || !value.entries.every(item=>typeof item.key==="string" &&
+          typeof item.team==="string" && Array.isArray(item.matches) && item.maps &&
+          Array.isArray(item.rows) && item.rows.length && item.rows.every(r=>Array.isArray(r.frames) && Array.isArray(r.players)))) {
+        throw new Error("Invalid playbook");
+      }
+      await persistSaved([...new Map([...value.entries,...saved].map(item=>[item.key,item])).values()]);
+      view="playbook";render();setStatus(tr("战术手册已恢复","Playbook restored"));return;
+    }
     if (value.schema !== 1 || !Array.isArray(value.matches) || !Array.isArray(value.rounds) || !value.maps ||
         !value.matches.every(m => typeof m.id === "string" && typeof m.map === "string") ||
         !value.rounds.every(r => value.matches.some(m => m.id === r.match) && Array.isArray(r.players) &&
           Array.isArray(r.frames) && Array.isArray(r.utility) && Array.isArray(r.routes) &&
           Array.isArray(r.kills) && Array.isArray(r.trades) && Array.isArray(r.objective))) throw new Error("Invalid report");
-    data = value; filters = {map:"",match:"",lineup:"",economy:"",from:"",to:"",order:"wins"}; detail = null; render();
-    setStatus(tr("研究已导入","Research imported"));
+    const matches = new Map();
+    const rounds = new Map();
+    for (const research of [data,value]) {
+      const keys = new Map();
+      for (const match of research.matches) {
+        const base = match.demoId || match.id;
+        const key = JSON.stringify([base,match.target || ""]);
+        keys.set(match.id,key);
+        if (!matches.has(key)) matches.set(key,{...match,id:key,demoId:base});
+      }
+      for (const row of research.rounds) {
+        const match = keys.get(row.match);
+        const key = JSON.stringify([match,row.round]);
+        if (!rounds.has(key)) rounds.set(key,{...row,match});
+      }
+    }
+    data = {...data, matches:[...matches.values()], rounds:[...rounds.values()],
+      maps:{...value.maps,...data.maps}, places:{...value.places,...data.places},visibility:"private"};
+    filters = {map:"",match:"",lineup:"",economy:"",side:"",from:"",to:"",order:"lower"};
+    detail = null;
+    render();
+    setStatus(tr("研究已合并，重复回合已跳过","Research merged; duplicate rounds skipped"));
   } catch {
     data = original; detail = null; render();
     setStatus(tr("无法读取该文件。请选择本站导出的研究 JSON。","Import failed. Choose a research JSON file exported by this site."));
   } finally { event.target.value = ""; }
 };
 render();
+bookDb.then(async db=>{
+  if (!db) return;
+  try {
+    const existing=await browserBook(db,"readonly",store=>store.get("playbook"));
+    if (Array.isArray(existing)) saved=existing;
+    else if (saved.length) await persistSaved(saved);
+    if (view==="playbook") render();
+  } catch {}
+});

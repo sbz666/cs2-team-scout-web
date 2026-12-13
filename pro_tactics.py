@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections import Counter
 from datetime import date
+from importlib.metadata import version
 import json
 from math import hypot, isfinite
 from pathlib import Path
@@ -234,18 +235,21 @@ def compact_round(round_data, match, team):
     def point(xy, z=None):
         if not settings or not xy:
             return None
-        if floor and (z is None or z < floor[1]):
+        if floor and (z is None or not floor[0] <= z <= floor[2]):
             return None
         uv = world_to_radar_uv(xy, {"radar_cfg": settings})
-        return [round(value) for value in uv] if uv and all(isfinite(value) for value in uv) else None
+        if not uv or not all(isfinite(value) for value in uv):
+            return None
+        return [*(round(value) for value in uv), int(bool(floor and z < floor[1]))]
 
     frames = []
     for sec, players in round_data.get("frames", []):
         plotted = []
-        for pid, player_side, x, y, z, place, *_ in players:
+        for pid, player_side, x, y, z, place, *equipment in players:
             uv = point([x, y], z)
             if uv:
-                plotted.append([str(pid), player_side, *uv])
+                yaw = equipment[2] if len(equipment) > 2 else None
+                plotted.append([str(pid), player_side, *uv, yaw])
         frames.append([sec, plotted])
 
     kills = []
@@ -336,9 +340,11 @@ def build_research(selected, label):
         if name not in maps:
             path = licensed_radar_path(name)
             maps[name] = {"radar": radar_file_to_data_uri(path) if path else "",
+                          "floors": 2 if name in RADAR_LEVELS else 1,
                           "upperOnly": name in RADAR_LEVELS}
     return {"schema": 1, "team": html.unescape(label), "matches": matches, "rounds": rounds,
-            "maps": maps, "places": PLACE_ZH}
+            "maps": maps, "places": PLACE_ZH, "visibility": "private",
+            "rulesVersion": "2.0", "parserVersion": version("demoparser2")}
 
 
 def make_html(payload):
@@ -350,9 +356,10 @@ def make_html(payload):
     return template.replace("__RESEARCH_JS__", script, 1).replace("__RESEARCH_JSON__", encoded, 1)
 
 
-def parse_demo(path, progress=lambda _: None):
+def parse_demo(path, progress=lambda _: None, *, stage=lambda *_: None):
     from deep import read_deep, summaries
-    raw = read_deep(path, progress=progress)
+    raw = read_deep(path, progress=progress, tactics_progress=stage)
+    stage("summary", 1, 1)
     parsed = summaries(raw)
     parsed["match_date"] = known_date(dict(raw.get("header", {})))
     return parsed

@@ -217,7 +217,33 @@ def _header_tickrate(header: dict) -> int:
     return TICKS_PER_SEC
 
 
-def read_deep(path: str | Path, progress=lambda _: None, phases=DEFAULT_PHASES) -> dict:
+def _read_tactics_events(parser, coord_events, progress):
+    groups = (
+        (['round_freeze_end'], {'other': ['total_rounds_played', 'is_warmup_period']}),
+        ([name for name in EVENT_NAMES if name in coord_events],
+         {'player': ['X', 'Y', 'Z', 'last_place_name'], 'other': ['total_rounds_played']}),
+        ([name for name in EVENT_NAMES if name != 'round_freeze_end' and name not in coord_events],
+         {'other': ['total_rounds_played']}),
+    )
+    events, warnings = {}, {}
+    for index, (names, params) in enumerate(groups, 1):
+        progress("events", index, len(groups))
+        try:
+            frames = dict(parser.parse_events(names, **params))
+        except Exception:
+            frames = {}
+        for name in names:
+            if name in frames:
+                events[name] = read_rows(frames.pop(name))
+                continue
+            events[name], error = event_data(parser, name, name in coord_events)
+            if error and name != 'round_announce_match_start':
+                warnings[name] = error
+    return events, warnings
+
+
+def read_deep(path: str | Path, progress=lambda _: None, phases=DEFAULT_PHASES, *,
+              tactics_progress=None) -> dict:
     p = Path(path)
     if not p.is_file() or p.suffix.lower() != '.dem':
         raise ValueError(f'请选择有效 .dem 文件: {path}')
@@ -225,6 +251,8 @@ def read_deep(path: str | Path, progress=lambda _: None, phases=DEFAULT_PHASES) 
     from demoparser2 import DemoParser
 
     progress(f'正在加载 Demo: {p.name}')
+    if tactics_progress is not None:
+        tactics_progress("header", 1, 1)
     parser = DemoParser(str(p))
 
     header = {}
@@ -243,12 +271,16 @@ def read_deep(path: str | Path, progress=lambda _: None, phases=DEFAULT_PHASES) 
         'bomb_pickup', 'bomb_dropped', 'bomb_beginplant', 'bomb_begindefuse', 'bomb_defused',
         'hegrenade_detonate', 'molotov_detonate', 'inferno_startburn',
     }
-    for name in EVENT_NAMES:
-        progress(f'读取事件: {name}')
-        records, error = event_data(parser, name, name in coord_events)
-        events[name] = records
-        if error and name != 'round_announce_match_start':
-            warnings[name] = error
+    if tactics_progress is None:
+        for name in EVENT_NAMES:
+            progress(f'读取事件: {name}')
+            records, error = event_data(parser, name, name in coord_events)
+            events[name] = records
+            if error and name != 'round_announce_match_start':
+                warnings[name] = error
+    else:
+        events, warnings = _read_tactics_events(parser, coord_events, tactics_progress)
+        tactics_progress("rounds", 1, 1)
 
     windows = _clean_live_rounds(events, ticks_per_sec)
 
@@ -259,10 +291,11 @@ def read_deep(path: str | Path, progress=lambda _: None, phases=DEFAULT_PHASES) 
             st = w['freeze_tick'] + int(sec * ticks_per_sec)
             if st < w['end_tick']:
                 wanted[st] = (w['round_num'], sec)
-        for tsec in TERRAIN_EXTRA_SECS:
-            tt = w['freeze_tick'] + int(tsec * ticks_per_sec)
-            if tt < w['end_tick'] and tt not in wanted:
-                terrain_ticks.add(tt)
+        if tactics_progress is None:
+            for tsec in TERRAIN_EXTRA_SECS:
+                tt = w['freeze_tick'] + int(tsec * ticks_per_sec)
+                if tt < w['end_tick'] and tt not in wanted:
+                    terrain_ticks.add(tt)
 
     death_ticks = set()
     min_live_tick = windows[0]['freeze_tick']
@@ -311,6 +344,8 @@ def read_deep(path: str | Path, progress=lambda _: None, phases=DEFAULT_PHASES) 
     # One position extraction serves legacy phase snapshots and the V3 replay.
     replay_ticks = {t: w['round_num'] for w in windows
                     for t in range(w['freeze_tick'], w['end_tick'] + 1, ticks_per_sec)}
+    if tactics_progress is not None:
+        tactics_progress("positions", 1, 1)
     sampled_rows = extract(set(wanted) | replay_ticks.keys(), '提取实况站位与经济')
     samples = [row for row in sampled_rows if tick(row) in wanted]
     replay = defaultdict(dict)
@@ -337,6 +372,8 @@ def read_deep(path: str | Path, progress=lambda _: None, phases=DEFAULT_PHASES) 
         if mark:
             r['_rnum'], r['_sec'] = mark
 
+    if tactics_progress is not None:
+        tactics_progress("duels", 1, 1)
     duel_samples = extract(death_ticks, '提取首杀交火坐标')
 
     # Fast lightweight pass for dense 3D terrain elevation carving
